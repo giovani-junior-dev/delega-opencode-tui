@@ -24,7 +24,16 @@ Você planeja, revisa e aceita. O OpenCode implementa numa TUI que o usuário v�
 - Porta ocupada por OpenCode de outra pasta → sai com código 4 sem tocar nele. Use `OC_PORT=<outra>`.
 - Sem terminal gráfico (servidor, SSH) → imprime o comando para o usuário rodar e depois `OC new "<título>"`.
 
-Diga ao usuário o nome da sessão e que a janela "opencode <porta>" mostra o trabalho ao vivo. Próximo ticket na mesma TUI: `SID=$(OC new "<nn>-<slug>")`.
+Diga ao usuário o nome da sessão e que a janela "opencode <porta>" mostra o trabalho ao vivo.
+
+## Janelas: reaproveitar ou fechar
+
+Cada janela do OpenCode ocupa de 1 a 1,7 GB de memória, mesmo parada. Nunca deixe janela sem uso aberta.
+
+- Próximo ticket na **mesma pasta** → reaproveite a janela: `SID=$(OC new "<nn>-<slug>")`.
+- Próximo ticket em **outra pasta**, ou acabou o trabalho → feche antes de abrir outra: `OC close <WT>` (com o mesmo `OC_PORT` do `open`).
+- Tickets em paralelo → uma porta por worktree, no máximo 2 janelas ao mesmo tempo, salvo pedido do usuário.
+- `close` só fecha a janela que o `open` abriu, da pasta que você passou e sem sessão ocupada. Recusou → leia o motivo; não mate o processo por fora. A conversa continua salva no OpenCode (`opencode session list`).
 
 ## Uma rodada
 
@@ -72,7 +81,7 @@ Siga o fluxo do projeto (CLAUDE.md). Padrão:
 2. Push, PR, merge e deploy: só com autorização explícita do usuário. Sem ela → pare aqui e peça. Autorização "segue sem pedir" vale para tickets aprovados; credencial, infraestrutura, decisão de produto, escopo novo e 4ª rodada ainda pedem OK.
 3. Atualize o checkout principal e solte a worktree para o próximo ticket.
 4. Tracker do projeto: comentário com a rubrica resumida; fechado só com evidência.
-5. Próximo ticket: `OC new` (sessão nova, com nome).
+5. Janela: próximo ticket na mesma pasta → `OC new` (sessão nova, com nome); senão → `OC close <WT>`, antes de remover a worktree.
 
 ## Armadilhas conhecidas
 
@@ -80,4 +89,4 @@ Siga o fluxo do projeto (CLAUDE.md). Padrão:
 - O pacote vai por arquivo JSON em UTF-8; texto direto no `-d` do curl quebra acentos no Git Bash.
 - O OpenCode edita pela pasta em que a TUI abriu. Pacote com caminho absoluto de outro checkout é recusado pelo agente: use caminhos relativos à worktree.
 - Sem `BRIDGE_GUARD=1` a trava fica inerte (o `open` liga sozinho). Se o usuário abriu a TUI à mão, confira.
-- `wait` olha `/session/status`: a sessão some da lista quando termina.
+- `wait` olha `/session/status`: a sessão some da lista quando termina. Só resposta válida conta; servidor lento é consultado de novo, e depois de 12 falhas seguidas ele sai com código 1 ("não sei se terminou"), que não é fim de rodada: olhe a janela.

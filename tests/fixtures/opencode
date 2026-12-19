@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// OpenCode falso para os testes: /path devolve a pasta atual, /session cria "ses_falsa" e nenhuma sessão fica ocupada.
+const porta = Number(process.argv[process.argv.indexOf("--port") + 1])
+require("node:http").createServer((req, res) => res.end(JSON.stringify({ "/path": { directory: process.cwd() }, "/session": { id: "ses_falsa" } }[req.url] ?? {}))).listen(porta, "127.0.0.1")
