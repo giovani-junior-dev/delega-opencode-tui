@@ -69,7 +69,7 @@ plugin/
   skills/delega-opencode-tui/
     SKILL.md                              o processo que o Claude segue
     pacote.md                             modelo de pacote de tarefa
-    scripts/oc.sh                         open, check, new, send, wait, report
+    scripts/oc.sh                         open, check, new, send, wait, report, close
     scripts/relatorio.py                  lê as mensagens da sessão e resume a rodada
   opencode/agents/bridge-dev.md           agente do OpenCode (TDD + bloco de relatório)
   opencode/plugins/bridge-guard.js        travas dentro do OpenCode
@@ -144,7 +144,7 @@ No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` dev
 4. Acompanhe na janela "opencode 4096". Não digite nada nela enquanto a rodada roda.
 5. Quando o OpenCode termina, o Claude lê o relatório, roda os testes, revisa o diff e:
    - **reprovado:** manda a rodada 2 na mesma sessão, com os problemas exatos;
-   - **aprovado:** faz o commit e pergunta antes de push, PR ou merge.
+   - **aprovado:** faz o commit e pergunta antes de push, PR ou merge. Sem outro ticket na mesma pasta, fecha a janela: cada uma ocupa de 1 a 1,7 GB de memória.
 6. A rubrica de cada rodada fica em `.opencode-bridge/<slug>/rubrica-entrega.md`.
 
 Outras frases que acionam a skill: "manda pro opencode", "o opencode é o dev", "abre o opencode e passa a tarefa", "segue para o próximo ticket com o opencode".
@@ -247,6 +247,7 @@ O Claude roda estes comandos sozinho. Você pode usá-los à mão para testar.
 | `oc.sh send <sid> <task.md> <frase>` | Mostra a sessão, cola frase + pacote e envia |
 | `oc.sh wait <sid> [segundos]` | Espera a sessão terminar (padrão 2700 s) |
 | `oc.sh report <sid> [saida.json]` | Resume a última rodada (tabela acima) |
+| `oc.sh close <pasta>` | Fecha a janela da porta, só se ela for dessa pasta e não tiver sessão ocupada |
 
 Exemplo à mão:
 
@@ -255,6 +256,7 @@ OC=~/.claude/skills/delega-opencode-tui/scripts/oc.sh   # ou o caminho dentro do
 SID=$(bash $OC open . "00-teste")
 bash $OC send $SID minha-tarefa.md "Rodada 1. Execute o pacote abaixo."
 bash $OC wait $SID && bash $OC report $SID
+bash $OC close .
 ```
 
 ## Travas de segurança
@@ -287,6 +289,8 @@ Depois de cada rodada, o Claude ainda confere se houve commit indevido (HEAD), s
 | `OC_PORT` | `4096` | Porta da API da TUI. Use outra se já houver um OpenCode aberto em outro projeto |
 | `OC_AGENT` | `bridge-dev` | Agente que a janela abre |
 | `OC_MODEL` | (padrão do OpenCode) | Modelo, no formato `provedor/modelo` (veja `opencode models`) |
+| `OC_INTERVALO` | `10` | Segundos entre as consultas do `wait` |
+| `OC_TENTATIVAS` | `12` | Consultas seguidas sem resposta válida até o `wait` desistir com erro |
 | `BRIDGE_GUARD` | ligado pelo `open` | `1` liga as travas do `bridge-guard` |
 
 Se você abrir o OpenCode à mão, use o mesmo formato:
@@ -312,6 +316,9 @@ $env:BRIDGE_GUARD=1; opencode . --port 4096 --agent bridge-dev
 | `Python 3 não encontrado` | Instale o Python 3 e coloque no PATH. No Windows, desative o atalho da Store em "Aliases de execução de aplicativo" |
 | Acentos estranhos no pacote | Salve o `.task.md` em UTF-8 |
 | O OpenCode diz que não pode editar um caminho | O pacote citou um caminho absoluto de outra pasta. Use caminhos relativos à pasta em que a TUI abriu |
+| `A porta 4096 está em uso, mas não respondeu como OpenCode` | O OpenCode está travado ou a porta é de outro programa. Nenhuma janela nova é aberta. Veja a janela ou use `OC_PORT=4097` |
+| `Não fechei: ...` | O `close` recusou: sessão ocupada, janela de outra pasta ou aberta à mão. O motivo vem na mensagem; janela aberta à mão você mesmo fecha |
+| `OpenCode sem resposta válida` | O servidor parou de responder durante o `wait`. Não quer dizer que a rodada terminou: veja a janela |
 | A rodada passou de 45 min | `wait` sai com timeout. Veja a TUI; o Claude decide se reenvia ou escala |
 
 ## Limitações
@@ -320,11 +327,12 @@ $env:BRIDGE_GUARD=1; opencode . --port 4096 --agent bridge-dev
 - Não digite na TUI durante uma rodada: o envio usa o campo de prompt dela.
 - Os endpoints `/tui/*` e `/session/*` são da API do OpenCode e podem mudar entre versões. Testado com o OpenCode 1.19.
 - A janela é aberta no Windows (PowerShell `Start-Process`), no macOS (Terminal.app) e no Linux (`gnome-terminal`, `konsole` ou `x-terminal-emulator`). Em outros casos, abra à mão.
+- No macOS, o `close` encerra o OpenCode e libera a memória, mas a janela do Terminal continua aberta no prompt. Esse caminho não foi testado num Mac.
 
 ## Desenvolvimento
 
 ```bash
-npm test          # node --test: travas, instalador, leitor do relatório, estrutura e privacidade
+npm test          # node --test: travas, instalador, oc.sh contra um servidor falso, leitor do relatório, estrutura e privacidade
 ```
 
 Contribuições são bem-vindas por PR. Antes, rode `npm test`; o teste de privacidade precisa passar.
