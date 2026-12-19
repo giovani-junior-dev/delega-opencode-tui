@@ -39,8 +39,8 @@ test("mapear: write, edit, multiedit, bash e leitura", async () => {
   const d = "C:/repo"
   assert.deepEqual(mapear("write", { filePath: "src/a.js", content: "x" }, d),
     [{ tool_name: "Write", tool_input: { file_path: path.resolve(d, "src/a.js"), content: "x" }, cwd: d }])
-  assert.deepEqual(mapear("edit", { filePath: "C:/repo/a.js", oldString: "a", newString: "b", replaceAll: true }, d),
-    [{ tool_name: "Edit", tool_input: { file_path: path.resolve("C:/repo/a.js"), old_string: "a", new_string: "b" }, cwd: d }])
+  assert.deepEqual(mapear("edit", { filePath: path.resolve(d, "a.js"), oldString: "a", newString: "b", replaceAll: true }, d),
+    [{ tool_name: "Edit", tool_input: { file_path: path.resolve(d, "a.js"), old_string: "a", new_string: "b" }, cwd: d }])
   assert.deepEqual(mapear("multiedit", { filePath: "a.js", edits: [{ oldString: "a", newString: "b" }] }, d)[0].tool_input.edits,
     [{ old_string: "a", new_string: "b" }])
   assert.deepEqual(mapear("bash", { command: "ls", workdir: "C:/repo/sub" }, d),
