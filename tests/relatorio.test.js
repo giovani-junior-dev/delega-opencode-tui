@@ -38,3 +38,33 @@ test("erro do provedor sem relatório vira erro-opencode; blocked passa", { skip
   const b = rodar([user("r1"), { info: { role: "assistant" }, parts: [{ type: "text", text: bloco({ status: "blocked", bloqueio: "falta X" }) }] }])
   assert.equal(b.motivo, "blocked"); assert.equal(b.relatorio.bloqueio, "falta X")
 })
+
+test("v2: mensagens /api/session/<id>/message (mais nova primeiro) e content/tool", { skip: !PY && "sem python" }, () => {
+  const payload = { data: [
+    { id: "m4", type: "idle", time: { created: 40 }, outcome: "succeeded" },
+    { id: "m3", type: "assistant", time: { created: 35, completed: 38 }, model: { providerID: "opencode-go", id: "glm" },
+      cost: 0.25, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 50, write: 0 } },
+      content: [{ type: "text", text: "Feito.\n\n" + bloco({ status: "done", req: { "REQ-1": "a.js:1" } }) }] },
+    { id: "m2", type: "assistant", time: { created: 30 }, model: { providerID: "opencode-go", id: "glm" },
+      cost: 0.5, tokens: { input: 10, output: 2, reasoning: 1, cache: { read: 5, write: 0 } },
+      content: [
+        { type: "tool", name: "shell", state: { status: "error", input: { command: "git commit -m x" }, error: "bridge-guard: git commit é do Claude" } },
+        { type: "tool", name: "shell", state: { status: "error", input: { command: "npm test" }, content: [{ type: "text", text: "exit 1" }] } },
+      ] },
+    { id: "m1", type: "user", time: { created: 20 }, text: "r1" },
+    { id: "m0", type: "assistant", time: { created: 10 }, content: [{ type: "text", text: bloco({ status: "blocked" }) }] },
+    { id: "u0", type: "user", time: { created: 5 }, text: "r0" },
+  ] }
+  const r = rodar(payload)
+  assert.equal(r.motivo, "done"); assert.equal(r.modelo, "opencode-go/glm"); assert.equal(r.custo, 0.75)
+  assert.deepEqual(r.tokens, { input: 110, output: 22, reasoning: 6, cache_read: 55 })
+  assert.equal(r.negadas.length, 1); assert.equal(r.erros.length, 1); assert.match(r.texto_final, /Feito/)
+  const sem = rodar({ data: [
+    { id: "i2", type: "idle", time: { created: 30 } },
+    { id: "a2", type: "assistant", time: { created: 25 }, content: [{ type: "text", text: "comecei e parei" }] },
+    { id: "u2", type: "user", time: { created: 20 }, text: "r2" },
+    { id: "a1", type: "assistant", time: { created: 10 }, content: [{ type: "text", text: bloco({ status: "done" }) }] },
+    { id: "u1", type: "user", time: { created: 5 }, text: "r1" },
+  ] })
+  assert.equal(sem.motivo, "sem-relatorio")
+})

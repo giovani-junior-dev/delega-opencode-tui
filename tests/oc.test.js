@@ -1,161 +1,158 @@
-// oc.sh contra um servidor falso: wait, send, open e close. node --test tests/oc.test.js
+// oc.sh contra o serviço v2 falso (API /api autenticada). node --test tests/oc.test.js
 const { describe, test } = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const http = require("node:http")
-const net = require("node:net")
 const os = require("node:os")
 const path = require("node:path")
 const { spawn, spawnSync } = require("node:child_process")
 
 const WIN = process.platform === "win32"
 const OC = path.resolve(__dirname, "..", "plugin", "skills", "delega-opencode-tui", "scripts", "oc.sh")
-const FALSO = path.resolve(__dirname, "fixtures", "opencode")
-// No Windows, "bash" solto pode ser o do WSL: usa o que vem com o Git.
 const BASH = WIN ? path.resolve(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "../../../bin/bash.exe") : "bash"
 
-const oc = (porta, args, env = {}) => new Promise(ok => {
-  const p = spawn(BASH, [OC, ...args], { env: { ...process.env, OC_PORT: String(porta), OC_INTERVALO: "0.2", ...env }, windowsHide: true })
+const baseEnv = (env = {}) => {
+  const e = { ...process.env, OC_SERVICE_PASSWORD: "teste", OC_INTERVALO: "0.05", OC_TENTATIVAS: "2",
+    OC_ENVIO_ESPERA: "0.01", OC_HTTP_TIMEOUT: "5", ...env }
+  delete e.XDG_CACHE_HOME
+  return e
+}
+const oc = (url, args, env = {}) => new Promise(ok => {
+  const p = spawn(BASH, [OC, ...args], { env: baseEnv({ OC_SERVICE_URL: url, ...env }), windowsHide: true })
   let saida = ""
   p.stdout.on("data", d => { saida += d }); p.stderr.on("data", d => { saida += d })
   p.on("close", codigo => ok({ codigo, saida }))
 })
-const servidor = async (t, rotas) => {
+const servidor = async (t, fn) => {
   const pedidos = []
   const s = http.createServer((req, res) => {
-    pedidos.push(`${req.method} ${req.url}`)
-    const r = rotas[req.url]
-    if (!r) { res.statusCode = 404; return res.end() }
-    r(res, pedidos.filter(p => p.endsWith(req.url)).length)
+    let body = ""
+    req.on("data", d => { body += d })
+    req.on("end", () => {
+      pedidos.push({ method: req.method, url: req.url, body })
+      fn(req, res, { body, pedidos })
+      if (!res.writableEnded && !res.headersSent) { res.statusCode = 404; res.end("not found") }
+    })
   })
   await new Promise(ok => s.listen(0, "127.0.0.1", ok))
   t.after(() => { s.closeAllConnections(); s.close() })
-  return { porta: s.address().port, pedidos }
+  return { url: `http://127.0.0.1:${s.address().port}`, pedidos }
 }
-const portaLivre = () => new Promise(ok => {
-  const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)) })
-})
-const json = v => res => res.end(JSON.stringify(v))
+const json = v => (req, res) => res.end(JSON.stringify(v))
 const pasta = t => {
   const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oc-")))
   t.after(() => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
   return d
 }
+const dorminhoco = t => {
+  const x = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e6)", "--session", "ses_a"], { windowsHide: true })
+  t.after(() => { try { x.kill() } catch {} })
+  return x
+}
 
 describe("oc.sh", { concurrency: true }, () => {
-test("wait: resposta lenta ou inválida não conta como terminou", async t => {
-  const { porta, pedidos } = await servidor(t, { "/session/status": (res, n) => {
-    if (n === 1) return setTimeout(() => res.end('{"ses_a":{"type":"busy"}}'), 6000)
-    if (n === 2) { res.statusCode = 500; return res.end("erro") }
-    if (n === 3) return res.end("<html>")
-    res.end(n === 4 ? '{"ses_a":{"type":"retry"}}' : "{}")
-  } })
-  const r = await oc(porta, ["wait", "ses_a", "60"])
-  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /livre: ses_a/); assert.equal(pedidos.length, 5)
-})
-
-test("wait: servidor que sumiu é erro, não fim; sessão presa dá timeout", async t => {
-  const fora = await oc(await portaLivre(), ["wait", "ses_a", "60"], { OC_TENTATIVAS: "2" })
-  assert.equal(fora.codigo, 1, fora.saida); assert.doesNotMatch(fora.saida, /livre/)
-  const { porta } = await servidor(t, { "/session/status": json({ ses_a: { type: "busy" } }) })
-  const presa = await oc(porta, ["wait", "ses_a", "1"])
-  assert.equal(presa.codigo, 3, presa.saida)
-})
-
-test("send: status lento não gera aviso falso", async t => {
-  const tarefa = path.join(pasta(t), "t.md"); fs.writeFileSync(tarefa, "ação")
-  const { porta } = await servidor(t, {
-    "/tui/select-session": json(true), "/tui/clear-prompt": json(true), "/tui/append-prompt": json(true), "/tui/submit-prompt": json(true),
-    "/session/status": res => setTimeout(() => res.end('{"ses_a":{"type":"busy"}}'), 6000),
-  })
-  const r = await oc(porta, ["send", "ses_a", tarefa, "frase"])
-  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /ocupada/); assert.doesNotMatch(r.saida, /AVISO/)
-})
-
-test("open: porta que responde devagar ou com erro não abre segunda janela", async t => {
-  const dir = pasta(t)
-  const lento = await servidor(t, { "/path": res => setTimeout(() => res.end(JSON.stringify({ directory: dir })), 4000),
-    "/session": json({ id: "ses_novo" }), "/tui/select-session": json(true) })
-  const a = await oc(lento.porta, ["open", dir, "01-x"])
-  assert.equal(a.codigo, 0, a.saida); assert.match(a.saida, /ses_novo/)
-  const outro = await servidor(t, {})
-  const b = await oc(outro.porta, ["open", dir, "01-x"])
-  assert.equal(b.codigo, 1, b.saida); assert.match(b.saida, /Não abri outra janela/)
-})
-
-test("close: recusa sessão ocupada, outra pasta, resposta inválida e janela que não abriu", async t => {
-  const dir = pasta(t), outra = pasta(t)
-  const casos = [
-    [{ "/path": res => res.end("<html>") }, 4, /pasta desconhecida/],
-    [{ "/path": json({ directory: dir }), "/session/status": json({ ses_a: { type: "busy" } }) }, 5, /ocupada/],
-    [{ "/path": json({ directory: outra }), "/session/status": json({}) }, 4, /outra pasta/],
-    [{ "/path": json({ directory: dir }), "/session/status": res => res.end("<html>") }, 1, /não disse se há sessão/],
-    [{ "/path": json({ directory: dir }), "/session/status": json({}) }, 1, /não foi aberta pelo/],
-  ]
-  for (const [rotas, codigo, texto] of casos) {
-    const { porta } = await servidor(t, rotas)
-    const r = await oc(porta, ["close", dir])
-    assert.equal(r.codigo, codigo, r.saida); assert.match(r.saida, texto)
-  }
-})
-
-test("close: porta já fechada termina bem, mesmo com a pasta já removida", async t => {
-  const r = await oc(await portaLivre(), ["close", path.join(pasta(t), "sumiu")])
-  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /já está fechad/)
-})
-
-// Janela de verdade, sem terminal gráfico: no Windows, o mesmo "cmd /k title ..." do open, escondido;
-// no Linux, o próprio open com um gnome-terminal falso. No macOS o open usa o osascript: sem teste.
-const responde = porta => fetch(`http://127.0.0.1:${porta}/path`).then(r => r.ok, () => false)
-const fim = x => new Promise(ok => x.exitCode === null && x.signalCode === null ? x.once("exit", ok) : ok())
-const matar = x => WIN ? spawnSync("taskkill", ["/PID", String(x.pid), "/T", "/F"], { windowsHide: true }) : process.kill(-x.pid, "SIGKILL")
-const aMao = (porta, dir) => WIN
-  ? spawn("cmd.exe", ["/d", "/k", `"node "${FALSO}" . --port ${porta} --agent bridge-dev"`], { cwd: dir, windowsVerbatimArguments: true, windowsHide: true })
-  : spawn("bash", ["-c", `node "${FALSO}" . --port ${porta} --agent bridge-dev; sleep 600`], { cwd: dir, detached: true })
-const pronta = async porta => { for (let i = 0; i < 150 && !await responde(porta); i++) await new Promise(ok => setTimeout(ok, 100)) }
-
-test("close: fecha a janela do open e só ela, com porta vizinha de mesmo prefixo", { skip: process.platform === "darwin" && "abre pelo osascript" }, async t => {
-  const dir = pasta(t), casa = pasta(t), bin = pasta(t), abertas = []
-  let alvo; do alvo = 2000 + Math.floor(Math.random() * 4500); while (await responde(alvo) || await responde(alvo * 10))
-  const env = { HOME: casa, PATH: bin + path.delimiter + process.env.PATH }
-  const abrir = async porta => {
-    if (WIN) abertas.push(spawn("cmd.exe", ["/d", "/k", `"title opencode ${porta} && node "${FALSO}" . --port ${porta} --agent bridge-dev"`], { cwd: dir, windowsVerbatimArguments: true, windowsHide: true }))
-    else { const r = await oc(porta, ["open", dir, "01-x"], env); assert.equal(r.codigo, 0, r.saida) }
-    await pronta(porta)
-  }
-  if (!WIN) {
-    fs.copyFileSync(FALSO, path.join(bin, "opencode")); fs.chmodSync(path.join(bin, "opencode"), 0o755)
-    // "bash -lc" relê o perfil e pode trocar o PATH: o falso roda com "bash -c".
-    fs.writeFileSync(path.join(bin, "gnome-terminal"), '#!/bin/bash\nsetsid bash -c "$4" </dev/null >/dev/null 2>&1 &\necho $! >> "$HOME/pids"\n', { mode: 0o755 })
-  }
-  try {
-    await abrir(alvo); await abrir(alvo * 10)
-    const r = await oc(alvo, ["close", dir], env)
-    assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /fechada/)
-    assert.equal(await responde(alvo), false); assert.equal(await responde(alvo * 10), true)
-    if (WIN) await fim(abertas[0])  // a janela inteira, não só o OpenCode dentro dela
-    else {
-      const [pid] = fs.readFileSync(path.join(casa, "pids"), "utf8").split("\n")
-      assert.notEqual(spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).stdout.trim().replace(/^Z.*/, ""), "S", "a janela ficou aberta")
+test("wait: espera a sessão sair do active e chegar ao idle", async t => {
+  let ativos = 0, msgs = 0
+  const { url, pedidos } = await servidor(t, (req, res) => {
+    if (req.method === "GET" && req.url === "/api/session/active") {
+      ativos++
+      res.end(JSON.stringify({ data: ativos < 3 ? { ses_a: { type: "running" } } : {} }))
+    } else if (req.method === "GET" && req.url === "/api/session/ses_a/message") {
+      msgs++
+      res.end(JSON.stringify({ data: msgs < 2 ? [{ type: "user", time: { created: 1 } }]
+        : [{ type: "idle", time: { created: 9 } }, { type: "user", time: { created: 1 } }] }))
     }
-  } finally {
-    if (!WIN) await oc(alvo * 10, ["close", dir], env)
-    for (const x of abertas) if (x.exitCode === null && x.signalCode === null) { matar(x); await fim(x) }
-  }
+  })
+  const r = await oc(url, ["wait", "ses_a", "60"])
+  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /livre: ses_a após \d+s/); assert.equal(ativos, 4); assert.equal(msgs, 2)
+  assert.ok(pedidos.some(p => p.url === "/api/session/ses_a/message"))
 })
 
-test("close: janela aberta à mão na mesma porta e pasta é recusada", async t => {
-  const dir = pasta(t), casa = pasta(t), porta = await portaLivre(), x = aMao(porta, dir)
-  // marca velha, de um processo vivo que não tem o OpenCode dentro: não pode valer
-  const alheio = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e6)"], { windowsHide: true })
-  fs.mkdirSync(path.join(casa, ".cache", "delega-opencode-tui"), { recursive: true })
-  fs.writeFileSync(path.join(casa, ".cache", "delega-opencode-tui", `porta-${porta}`), String(alheio.pid))
-  try {
-    await pronta(porta)
-    const r = await oc(porta, ["close", dir], WIN ? {} : { HOME: casa })
-    assert.equal(r.codigo, 1, r.saida); assert.match(r.saida, /não foi aberta pelo oc\.sh open/)
-    assert.equal(await responde(porta), true)
-    assert.equal(alheio.exitCode ?? alheio.signalCode, null, "encerrou um processo alheio")
-  } finally { alheio.kill(); matar(x); await fim(x) }
+test("wait: resposta inválida não conta como terminou; sessão presa dá timeout", async t => {
+  const ruim = await servidor(t, (req, res) => {
+    if (req.url === "/api/session/active") { res.statusCode = 500; res.end("erro") }
+  })
+  const fora = await oc(ruim.url, ["wait", "ses_a", "60"])
+  assert.equal(fora.codigo, 1, fora.saida); assert.match(fora.saida, /sem resposta válida/); assert.doesNotMatch(fora.saida, /livre/)
+
+  const presa = await servidor(t, (req, res) => {
+    if (req.url === "/api/session/active") res.end(JSON.stringify({ data: { ses_a: { type: "running" } } }))
+  })
+  const r = await oc(presa.url, ["wait", "ses_a", "1"], { OC_INTERVALO: "0.2" })
+  assert.equal(r.codigo, 3, r.saida); assert.match(r.saida, /timeout/)
+})
+
+test("send: posta o pacote em JSON UTF-8, vê a sessão ocupada e não gera AVISO", async t => {
+  const tarefa = path.join(pasta(t), "t.md"); fs.writeFileSync(tarefa, "ação")
+  const { url, pedidos } = await servidor(t, (req, res, { body }) => {
+    if (req.method === "POST" && req.url === "/api/session/ses_a/prompt") {
+      const j = JSON.parse(body)
+      assert.match(j.text, /^frase\n\nação$/); res.end(JSON.stringify({ data: { id: "msg_1", type: "user" } }))
+    } else if (req.method === "GET" && req.url === "/api/session/active") {
+      res.end(JSON.stringify({ data: { ses_a: { type: "running" } } }))
+    }
+  })
+  const r = await oc(url, ["send", "ses_a", tarefa, "frase"])
+  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /enviado: ses_a ocupada/); assert.doesNotMatch(r.saida, /AVISO/)
+  assert.ok(pedidos.some(p => p.method === "POST" && p.url === "/api/session/ses_a/prompt"))
+})
+
+test("send: AVISO quando a sessão não fica ocupada nem termina", async t => {
+  const tarefa = path.join(pasta(t), "t.md"); fs.writeFileSync(tarefa, "x")
+  const { url } = await servidor(t, (req, res) => {
+    if (req.method === "POST" && req.url === "/api/session/ses_a/prompt") res.end(JSON.stringify({ data: { id: "msg_1" } }))
+    else if (req.url === "/api/session/active") res.end(JSON.stringify({ data: {} }))
+    else if (req.url === "/api/session/ses_a/message") res.end(JSON.stringify({ data: [{ type: "user", time: { created: 1 } }] }))
+  })
+  const r = await oc(url, ["send", "ses_a", tarefa, "frase"])
+  assert.equal(r.codigo, 2, r.saida); assert.match(r.saida, /AVISO/)
+})
+
+test("report: lê o formato v2 e resume a rodada", async t => {
+  const bloco = "```json bridge-relatorio\n" + JSON.stringify({ status: "done", req: { "REQ-1": "a.js:1" } }) + "\n```"
+  const payload = { data: [
+    { type: "idle", time: { created: 30 }, outcome: "succeeded" },
+    { type: "assistant", time: { created: 20 }, model: { providerID: "opencode-go", id: "glm" }, tokens: { input: 7, output: 3, reasoning: 1, cache: { read: 2 } }, cost: 0.1,
+      content: [{ type: "text", text: bloco }] },
+    { type: "user", time: { created: 10 }, text: "r1" },
+  ] }
+  const { url } = await servidor(t, (req, res) => { if (req.url === "/api/session/ses_a/message") res.end(JSON.stringify(payload)) })
+  const r = await oc(url, ["report", "ses_a"])
+  assert.equal(r.codigo, 0, r.saida)
+  const out = JSON.parse(r.saida)
+  assert.equal(out.motivo, "done"); assert.equal(out.modelo, "opencode-go/glm"); assert.equal(out.tokens.input, 7)
+})
+
+test("check: confirma o serviço e mostra sessões ativas", async t => {
+  const { url } = await servidor(t, (req, res) => {
+    if (req.url === "/api/session/active") res.end(JSON.stringify({ data: { ses_a: { type: "running" } } }))
+  })
+  const r = await oc(url, ["check"])
+  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /serviço: http/); assert.match(r.saida, /ses_a/)
+})
+
+test("close: recusa sessão ocupada, ignora outra pasta e fecha a janela da pasta", async t => {
+  const dir = pasta(t), outra = pasta(t), casa = pasta(t)
+  const cache = path.join(casa, ".cache", "delega-opencode-tui")
+  fs.mkdirSync(cache, { recursive: true })
+
+  const ocupado = await servidor(t, (req, res) => {
+    if (req.url === "/api/session/active") res.end(JSON.stringify({ data: { ses_a: { type: "running" } } }))
+  })
+  const x1 = dorminhoco(t)
+  fs.writeFileSync(path.join(cache, "janela-ses_a"), `${x1.pid}\n${dir}\n`)
+  const r1 = await oc(ocupado.url, ["close", dir], { HOME: casa })
+  assert.equal(r1.codigo, 5, r1.saida); assert.match(r1.saida, /ocupada/); assert.ok(fs.existsSync(path.join(cache, "janela-ses_a")))
+
+  const livre = await servidor(t, (req, res) => { if (req.url === "/api/session/active") res.end(JSON.stringify({ data: {} })) })
+  const r2 = await oc(livre.url, ["close", outra], { HOME: casa })
+  assert.equal(r2.codigo, 0, r2.saida); assert.match(r2.saida, /janela já fechada/); assert.ok(fs.existsSync(path.join(cache, "janela-ses_a")))
+
+  const r3 = await oc(livre.url, ["close", dir], { HOME: casa })
+  assert.equal(r3.codigo, 0, r3.saida); assert.match(r3.saida, /fechada/); assert.equal(fs.existsSync(path.join(cache, "janela-ses_a")), false)
+  await new Promise(ok => {
+    if (x1.exitCode !== null || x1.signalCode !== null) return ok()
+    x1.once("exit", ok); setTimeout(ok, 2000)
+  })
 })
 })
