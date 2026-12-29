@@ -122,14 +122,14 @@ cd delega-opencode-tui
 mkdir -p ~/.claude/skills
 cp -r plugin/skills/delega-opencode-tui ~/.claude/skills/
 node plugin/scripts/install.js        # agente + travas no OpenCode
-opencode agent list                   # deve aparecer: bridge-dev (primary)
+opencode debug agents                   # deve aparecer: bridge-dev
 ```
 
 Para instalar só num projeto, copie a pasta da skill para `<projeto>/.claude/skills/`.
 
 ### Conferir
 
-No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` deve aparecer. No terminal, `opencode agent list` deve mostrar `bridge-dev`.
+No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` deve aparecer. No terminal, `opencode debug agents` deve mostrar `bridge-dev`.
 
 ## Primeiro uso, passo a passo
 
@@ -311,7 +311,7 @@ $env:BRIDGE_GUARD=1; opencode --session <id>
 | A janela não abre | Sem terminal gráfico (SSH ou servidor) ou Linux sem `gnome-terminal`/`konsole`. O script imprime o comando: rode-o em outro terminal e peça ao Claude para seguir com o id da sessão |
 | `A janela abriu, mas a TUI do OpenCode não subiu em 30 s` | Veja a mensagem na janela: OpenCode sem modelo (`opencode auth login`), versão antiga ou erro de config |
 | `AVISO: ... não ficou ocupada` | O envio não começou. Olhe a TUI: pode haver um diálogo aberto ou texto digitado no campo. Feche e peça para reenviar |
-| `bridge-dev` não aparece em `opencode agent list` | Rode `/delega-opencode-tui:setup` ou `node plugin/scripts/install.js` |
+| `bridge-dev` não aparece em `opencode debug agents` | Rode `/delega-opencode-tui:setup` ou `node plugin/scripts/install.js` |
 | `Python 3 não encontrado` | Instale o Python 3 e coloque no PATH. No Windows, desative o atalho da Store em "Aliases de execução de aplicativo" |
 | Acentos estranhos no pacote | Salve o `.task.md` em UTF-8 |
 | O OpenCode diz que não pode editar um caminho | O pacote citou um caminho absoluto de outra pasta. Use caminhos relativos à pasta em que a TUI abriu |
@@ -324,7 +324,7 @@ $env:BRIDGE_GUARD=1; opencode --session <id>
 
 - Uma TUI atende uma pasta. Dois projetos ao mesmo tempo usam duas janelas.
 - Não digite na TUI durante uma rodada: sua mensagem entra na mesma sessão.
-- Precisa do OpenCode 2; testado com o 2.6.6, no Linux. Para o OpenCode 1, use a versão 1.1.0 desta skill. A API do OpenCode pode mudar entre versões.
+- Precisa do OpenCode 2; testado com o 2.6.6, no Linux. Para o OpenCode 1, use a versão 1.1.0 desta skill (commit `f7c260e`). A API do OpenCode pode mudar entre versões.
 - A janela é aberta no Windows (PowerShell `Start-Process`), no macOS (Terminal.app) e no Linux (`gnome-terminal`, `konsole` ou `x-terminal-emulator`). Em outros casos, abra à mão.
 - No macOS, o `close` encerra o OpenCode e libera a memória, mas a janela do Terminal continua aberta no prompt. Esse caminho não foi testado num Mac.
 
