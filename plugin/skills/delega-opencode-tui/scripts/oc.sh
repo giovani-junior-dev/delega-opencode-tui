@@ -79,11 +79,23 @@ if any(m.get('type')=='idle' and cr(m)>=u for m in msgs): sys.exit(0)
 sys.exit(1)"
 }
 
-criar() {  # $1 título, $2 pasta; imprime o id da sessão
+na_pasta() {  # 0 = o serviço confirma que a sessão $1 está na pasta $2
+  local raw
+  raw="$(api -f -m 20 "$B/api/session/$1")" || return 1
+  printf '%s' "$raw" | "$PY" -I -c "
+import json,os,sys
+try: d=json.load(sys.stdin)['data']['location']['directory']
+except (ValueError,KeyError,TypeError): sys.exit(1)
+n=lambda p: os.path.normcase(os.path.realpath(p))
+sys.exit(0 if isinstance(d,str) and d and n(d)==n(sys.argv[1]) else 1)" "$2"
+}
+
+criar() {  # $1 título, $2 pasta; imprime o id da sessão só depois de confirmar a pasta
   local titulo="$1" dir="$2" body resp sid ag
-  body="$("$PY" -I -c 'import json,sys;print(json.dumps({"title":sys.argv[1],"directory":sys.argv[2]}))' "$titulo" "$dir")"
+  body="$("$PY" -I -c 'import json,sys;print(json.dumps({"title":sys.argv[1],"location":{"directory":sys.argv[2]}}))' "$titulo" "$dir")"
   resp="$(api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$body" "$B/api/session")" || return 1
   sid="$(printf '%s' "$resp" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin)["data"]["id"])')" || return 1
+  na_pasta "$sid" "$dir" || { echo "OpenCode: a sessão $sid não ficou na pasta $dir. Parei antes de abrir a janela; nada foi enviado ao modelo." >&2; return 1; }
   ag="$("$PY" -I -c 'import json,sys;print(json.dumps({"agent":sys.argv[1]}))' "$AGENT")"
   api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$ag" "$B/api/session/$sid/agent" >/dev/null || return 1
   printf '%s' "$sid"

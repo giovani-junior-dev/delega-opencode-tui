@@ -17,8 +17,8 @@ const baseEnv = (env = {}) => {
   delete e.XDG_CACHE_HOME
   return e
 }
-const oc = (url, args, env = {}) => new Promise(ok => {
-  const p = spawn(BASH, [OC, ...args], { env: baseEnv({ OC_SERVICE_URL: url, ...env }), windowsHide: true })
+const oc = (url, args, env = {}, cwd) => new Promise(ok => {
+  const p = spawn(BASH, [OC, ...args], { env: baseEnv({ OC_SERVICE_URL: url, ...env }), cwd, windowsHide: true })
   let saida = ""
   p.stdout.on("data", d => { saida += d }); p.stderr.on("data", d => { saida += d })
   p.on("close", codigo => ok({ codigo, saida }))
@@ -129,6 +129,53 @@ test("check: confirma o serviço e mostra sessões ativas", async t => {
   })
   const r = await oc(url, ["check"])
   assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /serviço: http/); assert.match(r.saida, /ses_a/)
+})
+
+// Como o OpenCode 2.6.6: a pasta só vale em location.directory; sem ela, a sessão nasce em outro lugar (a pasta do serviço).
+const servico = (t, casa, { pastaDe = b => b.location?.directory ?? casa, semLeitura = false } = {}) => {
+  const sessoes = {}
+  return servidor(t, (req, res, { body }) => {
+    const [, id, acao] = req.url.match(/^\/api\/session\/(ses_[a-z]+)(\/agent)?$/) ?? []
+    if (req.method === "POST" && req.url === "/api/session") {
+      sessoes.ses_nova = { id: "ses_nova", location: { directory: pastaDe(JSON.parse(body)) } }
+      res.end(JSON.stringify({ data: { id: "ses_nova" } }))
+    } else if (req.method === "GET" && req.url === "/api/session/active") res.end(JSON.stringify({ data: {} }))
+    else if (id && acao && req.method === "POST") res.end("{}")
+    else if (id && !acao && req.method === "GET" && !semLeitura) res.end(JSON.stringify({ data: sessoes[id] }))
+  }).then(s => ({ ...s, sessoes }))
+}
+// Terminal e OpenCode falsos: a "janela" só registra a pasta em que abriu e fica viva até o close.
+const terminal = t => {
+  const casa = pasta(t), bin = pasta(t)
+  fs.writeFileSync(path.join(bin, "gnome-terminal"), '#!/bin/bash\nsetsid bash -c "$4" </dev/null >/dev/null 2>&1 &\n', { mode: 0o755 })
+  fs.writeFileSync(path.join(bin, "opencode"), '#!/bin/bash\npwd >> "$HOME/janelas"\nsleep 60\n', { mode: 0o755 })
+  const env = { HOME: casa, PATH: bin + path.delimiter + process.env.PATH, OC_OPENCODE: path.join(bin, "opencode") }
+  return { casa, env, janelas: () => fs.existsSync(path.join(casa, "janelas")) ? fs.readFileSync(path.join(casa, "janelas"), "utf8").trim().split("\n") : [] }
+}
+const soLinux = { skip: process.platform !== "linux" && "usa um gnome-terminal falso" }
+
+for (const cmd of ["open", "new"]) test(`${cmd}: a sessão nasce na pasta pedida, com espaço e acento`, soLinux, async t => {
+  const { casa, env, janelas } = terminal(t), dir = path.join(pasta(t), "minha ação")
+  fs.mkdirSync(dir)
+  const { url, sessoes } = await servico(t, casa)
+  const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], env, dir)
+  try {
+    assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /^ses_nova$/m)
+    assert.equal(sessoes.ses_nova.location.directory, dir); assert.deepEqual(janelas(), [dir])
+  } finally { await oc(url, ["close", dir], env) }
+})
+
+test("open e new: pasta errada ou sem confirmação para com erro, sem janela e sem pacote", soLinux, async t => {
+  for (const opcoes of [{ pastaDe: () => os.homedir() }, { pastaDe: () => undefined }, { semLeitura: true }]) {
+    for (const cmd of ["open", "new"]) {
+      const { casa, env, janelas } = terminal(t), dir = pasta(t)
+      const { url, pedidos } = await servico(t, casa, opcoes)
+      const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], env, dir)
+      await oc(url, ["close", dir], env)
+      assert.equal(r.codigo, 1, r.saida); assert.match(r.saida, /pasta/); assert.doesNotMatch(r.saida, /^ses_nova$/m)
+      assert.deepEqual(janelas(), []); assert.ok(!pedidos.some(p => p.url.endsWith("/prompt")))
+    }
+  }
 })
 
 test("close: recusa sessão ocupada, ignora outra pasta e fecha a janela da pasta", async t => {

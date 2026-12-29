@@ -20,6 +20,7 @@ Você planeja, revisa e aceita. O OpenCode implementa numa TUI que o usuário v�
 `SID=$(OC open <WT> "<nn>-<slug>")`
 
 - Cria a sessão com esse título e a pasta `<WT>` na API v2, fixa o agente `bridge-dev` na sessão e abre uma janela de terminal nova com `BRIDGE_GUARD=1 opencode --session <SID>` já dentro de `<WT>`. O usuário só olha a janela; não precisa achar sessão nenhuma.
+- Confere no serviço que a sessão ficou em `<WT>`. Não confirmou → sai com erro, sem abrir janela nem enviar nada. Não contorne: mostre o erro ao usuário.
 - Sem terminal gráfico (servidor, SSH) → imprime o comando `cd "<WT>" && BRIDGE_GUARD=1 opencode --session <SID>` para o usuário rodar.
 - Se o comando `opencode` não estiver no PATH, o `oc.sh` precisa da variável `OC_OPENCODE=<caminho do binário>`.
 
