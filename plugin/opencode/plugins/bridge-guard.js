@@ -1,16 +1,17 @@
-// bridge-guard: travas do delega-opencode-tui dentro do OpenCode.
-// Inerte sem BRIDGE_GUARD=1 (o oc.sh open liga). Em tool.execute.before traduz a ferramenta do OpenCode para
-// eventos por arquivo (write, edit, multiedit, apply_patch, bash) e barra com throw (o agente vê o erro na ferramenta):
+// bridge-guard: travas do delega-opencode-tui dentro do OpenCode (API de plugins v2).
+// Ativo quando BRIDGE_GUARD=1 ou quando o agente da sessão é o bridge-dev. Em tool.hook("execute.before")
+// traduz a ferramenta do OpenCode para eventos por arquivo (write, edit, multiedit, apply_patch, shell/bash)
+// e barra com throw (o agente vê o erro na ferramenta):
 //   git de escrita e gh · segredo real gravado em arquivo · caso de teste removido · marcador de pular teste novo ·
 //   arquivo de teste apagado ou movido para fora · ferramenta de escrita desconhecida (falha fechada).
 // Rede contra engano, não sandbox: o Claude ainda confere HEAD e fronteira depois de cada rodada.
-// Um único export: o loader do OpenCode chama todo export do arquivo como plugin; helpers vão como propriedades.
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
 
 const DESCONHECIDA = "bridge-guard:desconhecida"
-const LEITURA = new Set(["read", "glob", "grep", "list", "webfetch", "websearch", "codesearch", "todowrite", "todoread", "skill", "lsp", "question", "task", "invalid"])
+const AGENTE_VIGIADO = "bridge-dev"
+const LEITURA = new Set(["read", "glob", "grep", "list", "webfetch", "websearch", "codesearch", "todowrite", "todoread", "skill", "lsp", "question", "task", "invalid", "search", "find"])
 const ESCRITA = /patch|write|edit|delete|remove|move|rename/i
 
 const GIT = /(^|[^\w.-])git((\s+(-C|-c)\s+\S+)|(\s+--?[\w-]+(=\S+)?))*\s+(?<sub>commit|push|reset|rebase|merge|checkout|switch|stash|clean|worktree|cherry-pick|revert|am|tag)\b/
@@ -71,13 +72,14 @@ function patch(texto, dir) {
 }
 
 function mapear(tool, args = {}, dir) {
+  const caminho = args.filePath ?? args.path
   switch (tool) {
-    case "write": return [ev("Write", { file_path: arquivo(args.filePath, dir), content: args.content }, dir)]
-    case "edit": return [ev("Edit", { file_path: arquivo(args.filePath, dir), old_string: args.oldString, new_string: args.newString }, dir)]
-    case "multiedit": return [ev("MultiEdit", { file_path: arquivo(args.filePath, dir),
-      edits: (args.edits ?? []).map(e => ({ old_string: e.oldString, new_string: e.newString })) }, dir)]
+    case "write": return [ev("Write", { file_path: arquivo(caminho, dir), content: args.content }, dir)]
+    case "edit": return [ev("Edit", { file_path: arquivo(caminho, dir), old_string: args.oldString ?? args.old_string, new_string: args.newString ?? args.new_string }, dir)]
+    case "multiedit": return [ev("MultiEdit", { file_path: arquivo(caminho, dir),
+      edits: (args.edits ?? []).map(e => ({ old_string: e.oldString ?? e.old_string, new_string: e.newString ?? e.new_string })) }, dir)]
     case "apply_patch": case "patch": return patch(args.patchText ?? args.patch, dir)
-    case "bash": return [ev("Bash", { command: args.command }, args.workdir || dir)]
+    case "bash": case "shell": return [ev("Bash", { command: args.command }, args.workdir || args.cwd || dir)]
     default: return !LEITURA.has(tool) && ESCRITA.test(tool) ? DESCONHECIDA : []
   }
 }
@@ -138,16 +140,29 @@ function barrarTeste(e) {
   if (conta(CASO, depois) < conta(CASO, antes)) throw new Error(`bridge-guard: remover caso de teste em ${i.file_path} não é do dev; corrija o código, não o teste.`)
 }
 
-export const BridgeGuard = async ({ directory }) => ({
-  "tool.execute.before": async (input, output) => {
-    if (process.env.BRIDGE_GUARD !== "1") return
-    const evs = mapear(input.tool, output.args, directory)
-    if (evs === DESCONHECIDA) throw new Error(`bridge-guard: ferramenta de escrita não mapeada: ${input.tool} (falha fechada)`)
-    for (const e of evs) {
-      if (e.tool_name === "Bash") barrarGit(e.tool_input.command)
-      barrarSegredo(e)
-      barrarTeste(e)
-    }
+function ativo(event) {
+  return process.env.BRIDGE_GUARD === "1" || event?.agent === AGENTE_VIGIADO
+}
+
+function executar(evento, directory) {
+  if (!ativo(evento)) return
+  const evs = mapear(evento.tool, evento.input ?? {}, directory)
+  if (evs === DESCONHECIDA) throw new Error(`bridge-guard: ferramenta de escrita não mapeada: ${evento.tool} (falha fechada)`)
+  for (const e of evs) {
+    if (e.tool_name === "Bash") barrarGit(e.tool_input.command)
+    barrarSegredo(e)
+    barrarTeste(e)
+  }
+}
+
+export default {
+  id: "bridge-guard",
+  async setup(ctx) {
+    const directory = ctx?.location?.directory || process.cwd()
+    await ctx.tool.hook("execute.before", (event) => {
+      executar(event, directory)
+    })
   },
-})
-Object.assign(BridgeGuard, { mapear, barrarGit, segredo, DESCONHECIDA })
+}
+
+export { mapear, barrarGit, segredo, barrarSegredo, barrarTeste, executar, ativo, DESCONHECIDA, AGENTE_VIGIADO }

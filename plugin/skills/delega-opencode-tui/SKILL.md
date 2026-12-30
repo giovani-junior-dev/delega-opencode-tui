@@ -7,11 +7,11 @@ description: Claude é o dev sênior e o OpenCode é o dev, numa TUI que o usuá
 
 Você planeja, revisa e aceita. O OpenCode implementa numa TUI que o usuário vê. O relatório dele orienta; o que prova é o comando que você roda.
 
-`OC` = `bash "<Base directory desta skill>/scripts/oc.sh"` (o Claude Code mostra o "Base directory" ao carregar a skill). Pacote modelo: `pacote.md` nesta pasta. Porta: `OC_PORT` (padrão 4096) — use o mesmo valor em todos os comandos da demanda.
+`OC` = `bash "<Base directory desta skill>/scripts/oc.sh"` (o Claude Code mostra o "Base directory" ao carregar a skill). Pacote modelo: `pacote.md` nesta pasta. O `oc.sh` fala com o serviço background do OpenCode v2 (`opencode service status` + API `/api` autenticada); não há porta fixa nem `OC_PORT`.
 
 ## Antes de começar
 
-1. `opencode --version` responde e `opencode agent list` mostra `bridge-dev`. Falta → rode o comando `/delega-opencode-tui:setup` (ou `node <raiz do plugin>/scripts/install.js`). O agente define o bloco `bridge-relatorio`; o plugin `bridge-guard` barra git de escrita, `gh`, segredo gravado em arquivo e teste apagado ou pulado.
+1. `opencode --version` responde e `opencode debug agents` mostra `bridge-dev` com `"mode": "primary"`. Falta → rode o comando `/delega-opencode-tui:setup` (ou `node <raiz do plugin>/scripts/install.js`). O agente define o bloco `bridge-relatorio`; o plugin `bridge-guard` (API de plugins v2) barra git de escrita, `gh`, segredo gravado em arquivo e teste apagado ou pulado.
 2. Worktree limpa e na branch do ticket: `git -C <WT> status --short` vazio; `git -C <WT> switch -c <feat|fix|chore>/<nn>-<slug> origin/<base>`. Anote o `HEAD` (serve para pegar commit indevido).
 3. `OUT` = `<repo principal>/.opencode-bridge/<slug>/`, fora do git (acrescente `.opencode-bridge/` ao `.git/info/exclude`). Ali ficam pacotes, resultados e a rubrica.
 
@@ -19,20 +19,20 @@ Você planeja, revisa e aceita. O OpenCode implementa numa TUI que o usuário v�
 
 `SID=$(OC open <WT> "<nn>-<slug>")`
 
-- TUI fechada → abre uma janela de terminal nova com `BRIDGE_GUARD=1 opencode <WT> --port <porta> --agent bridge-dev`, espera responder, cria a sessão com esse nome e a põe na tela. O usuário só olha a janela; não precisa achar sessão nenhuma.
-- TUI já aberta na mesma pasta → só cria a sessão e a mostra.
-- Porta ocupada por OpenCode de outra pasta → sai com código 4 sem tocar nele. Use `OC_PORT=<outra>`.
-- Sem terminal gráfico (servidor, SSH) → imprime o comando para o usuário rodar e depois `OC new "<título>"`.
+- Cria a sessão com esse título e a pasta `<WT>` na API v2, fixa o agente `bridge-dev` na sessão e abre uma janela de terminal nova com `BRIDGE_GUARD=1 opencode --session <SID>` já dentro de `<WT>`. O usuário só olha a janela; não precisa achar sessão nenhuma.
+- Confere no serviço que a sessão ficou em `<WT>`. Não confirmou → sai com erro, sem abrir janela nem enviar nada. Não contorne: mostre o erro ao usuário.
+- Sem terminal gráfico (servidor, SSH) → imprime o comando `cd "<WT>" && BRIDGE_GUARD=1 opencode --session <SID>` para o usuário rodar.
+- Se o comando `opencode` não estiver no PATH, o `oc.sh` precisa da variável `OC_OPENCODE=<caminho do binário>`.
 
-Diga ao usuário o nome da sessão e que a janela "opencode <porta>" mostra o trabalho ao vivo.
+Diga ao usuário o nome da sessão e que a janela "OC | <título>" mostra o trabalho ao vivo.
 
 ## Janelas: reaproveitar ou fechar
 
 Cada janela do OpenCode ocupa de 1 a 1,7 GB de memória, mesmo parada. Nunca deixe janela sem uso aberta.
 
-- Próximo ticket na **mesma pasta** → reaproveite a janela: `SID=$(OC new "<nn>-<slug>")`.
-- Próximo ticket em **outra pasta**, ou acabou o trabalho → feche antes de abrir outra: `OC close <WT>` (com o mesmo `OC_PORT` do `open`).
-- Tickets em paralelo → uma porta por worktree, no máximo 2 janelas ao mesmo tempo, salvo pedido do usuário.
+- Próximo ticket na **mesma pasta** → `SID=$(OC new "<nn>-<slug>")`: fecha a janela parada da mesma pasta (recusa se houver sessão ocupada) e abre outra já na sessão nova. A sessão antiga continua salva no serviço.
+- Próximo ticket em **outra pasta**, ou acabou o trabalho → feche antes de abrir outra: `OC close <WT>`.
+- Tickets em paralelo → no máximo 2 janelas ao mesmo tempo, salvo pedido do usuário.
 - `close` só fecha a janela que o `open` abriu, da pasta que você passou e sem sessão ocupada. Recusou → leia o motivo; não mate o processo por fora. A conversa continua salva no OpenCode (`opencode session list`).
 
 ## Uma rodada
@@ -85,8 +85,8 @@ Siga o fluxo do projeto (CLAUDE.md). Padrão:
 
 ## Armadilhas conhecidas
 
-- `send` sempre põe a sessão na tela da TUI antes de colar o pacote; o usuário vê a rodada começar.
+- A TUI já está presa à sessão (`--session <SID>`), então `send` aparece na tela sozinho; o usuário vê a rodada começar.
 - O pacote vai por arquivo JSON em UTF-8; texto direto no `-d` do curl quebra acentos no Git Bash.
-- O OpenCode edita pela pasta em que a TUI abriu. Pacote com caminho absoluto de outro checkout é recusado pelo agente: use caminhos relativos à worktree.
-- Sem `BRIDGE_GUARD=1` a trava fica inerte (o `open` liga sozinho). Se o usuário abriu a TUI à mão, confira.
-- `wait` olha `/session/status`: a sessão some da lista quando termina. Só resposta válida conta; servidor lento é consultado de novo, e depois de 12 falhas seguidas ele sai com código 1 ("não sei se terminou"), que não é fim de rodada: olhe a janela.
+- O OpenCode edita pela pasta da sessão (a worktree). Pacote com caminho absoluto de outro checkout é recusado pelo agente: use caminhos relativos à worktree.
+- A trava fica ativa quando o agente da sessão é `bridge-dev` ou quando `BRIDGE_GUARD=1` (o `open` liga). Se o usuário abriu a TUI à mão com outro agente, confira.
+- `wait` consulta `GET /api/session/active` (a sessão está na lista enquanto roda) e `GET /api/session/<id>/message` (termina quando aparece uma mensagem `idle` depois do último `user`). Só resposta válida conta; servidor lento é consultado de novo, e depois de 12 falhas seguidas ele sai com código 1 ("não sei se terminou"), que não é fim de rodada: olhe a janela.

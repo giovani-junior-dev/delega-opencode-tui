@@ -57,7 +57,7 @@ Você não precisa saber abrir o OpenCode nem achar a sessão: a skill faz isso 
                        └── aprovado  → commit (push/PR/merge só com a sua autorização)
 ```
 
-O Claude fala com o OpenCode pela API HTTP local que a TUI abre com `--port` (só em `127.0.0.1`). Nenhum serviço externo é usado além do provedor de modelo que você já configurou no OpenCode.
+O Claude fala com o OpenCode pela API HTTP local do serviço em segundo plano do OpenCode 2 (só em `127.0.0.1`). Nenhum serviço externo é usado além do provedor de modelo que você já configurou no OpenCode.
 
 ## O que vem no pacote
 
@@ -122,14 +122,14 @@ cd delega-opencode-tui
 mkdir -p ~/.claude/skills
 cp -r plugin/skills/delega-opencode-tui ~/.claude/skills/
 node plugin/scripts/install.js        # agente + travas no OpenCode
-opencode agent list                   # deve aparecer: bridge-dev (primary)
+opencode debug agents                   # deve aparecer: bridge-dev
 ```
 
 Para instalar só num projeto, copie a pasta da skill para `<projeto>/.claude/skills/`.
 
 ### Conferir
 
-No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` deve aparecer. No terminal, `opencode agent list` deve mostrar `bridge-dev`.
+No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` deve aparecer. No terminal, `opencode debug agents` deve mostrar `bridge-dev`.
 
 ## Primeiro uso, passo a passo
 
@@ -141,7 +141,7 @@ No Claude Code, pergunte: "quais skills você tem?". A `delega-opencode-tui` dev
    - escreve o pacote em `.opencode-bridge/<slug>/<nn>-r1.task.md`;
    - abre uma **janela nova** com o OpenCode já na sessão com o nome do ticket (por exemplo `12-validacao-email`);
    - envia o pacote: você vê o texto aparecer e o agente começar.
-4. Acompanhe na janela "opencode 4096". Não digite nada nela enquanto a rodada roda.
+4. Acompanhe na janela que abriu. Não digite nada nela enquanto a rodada roda.
 5. Quando o OpenCode termina, o Claude lê o relatório, roda os testes, revisa o diff e:
    - **reprovado:** manda a rodada 2 na mesma sessão, com os problemas exatos;
    - **aprovado:** faz o commit e pergunta antes de push, PR ou merge. Sem outro ticket na mesma pasta, fecha a janela: cada uma ocupa de 1 a 1,7 GB de memória.
@@ -286,46 +286,45 @@ Depois de cada rodada, o Claude ainda confere se houve commit indevido (HEAD), s
 
 | Variável | Padrão | Para quê |
 |---|---|---|
-| `OC_PORT` | `4096` | Porta da API da TUI. Use outra se já houver um OpenCode aberto em outro projeto |
 | `OC_AGENT` | `bridge-dev` | Agente que a janela abre |
-| `OC_MODEL` | (padrão do OpenCode) | Modelo, no formato `provedor/modelo` (veja `opencode models`) |
-| `OC_INTERVALO` | `10` | Segundos entre as consultas do `wait` |
+| `OC_INTERVALO` | `2` | Segundos entre as consultas do `wait` |
 | `OC_TENTATIVAS` | `12` | Consultas seguidas sem resposta válida até o `wait` desistir com erro |
+| `OC_OPENCODE` | (o do PATH) | Caminho do binário do OpenCode |
 | `BRIDGE_GUARD` | ligado pelo `open` | `1` liga as travas do `bridge-guard` |
 
-Se você abrir o OpenCode à mão, use o mesmo formato:
+Se você abrir a janela à mão, use o id da sessão, dentro da pasta do projeto:
 
 ```bash
 # Linux/macOS/Git Bash
-BRIDGE_GUARD=1 opencode . --port 4096 --agent bridge-dev
+BRIDGE_GUARD=1 opencode --session <id>
 ```
 ```powershell
 # PowerShell
-$env:BRIDGE_GUARD=1; opencode . --port 4096 --agent bridge-dev
+$env:BRIDGE_GUARD=1; opencode --session <id>
 ```
 
 ## Problemas comuns
 
 | Sintoma | Causa e solução |
 |---|---|
-| `A porta 4096 já tem um OpenCode aberto em outra pasta` | Outro projeto usa a porta. A skill não mexe nele. Use `OC_PORT=4097` |
-| A janela não abre | Sem terminal gráfico (SSH ou servidor) ou Linux sem `gnome-terminal`/`konsole`. O script imprime o comando: rode-o em outro terminal e peça ao Claude para seguir com `oc.sh new` |
-| `A janela abriu, mas o OpenCode não respondeu em 60 s` | Veja a mensagem na janela: OpenCode sem modelo (`opencode auth login`), versão antiga ou erro de config |
+| `a sessão ... não ficou na pasta ...` | O serviço do OpenCode não confirmou a pasta pedida. O script para sem abrir janela nem enviar nada. Confira se a pasta existe e a versão do OpenCode |
+| A janela não abre | Sem terminal gráfico (SSH ou servidor) ou Linux sem `gnome-terminal`/`konsole`. O script imprime o comando: rode-o em outro terminal e peça ao Claude para seguir com o id da sessão |
+| `A janela abriu, mas a TUI do OpenCode não subiu em 30 s` | Veja a mensagem na janela: OpenCode sem modelo (`opencode auth login`), versão antiga ou erro de config |
 | `AVISO: ... não ficou ocupada` | O envio não começou. Olhe a TUI: pode haver um diálogo aberto ou texto digitado no campo. Feche e peça para reenviar |
-| `bridge-dev` não aparece em `opencode agent list` | Rode `/delega-opencode-tui:setup` ou `node plugin/scripts/install.js` |
+| `bridge-dev` não aparece em `opencode debug agents` | Rode `/delega-opencode-tui:setup` ou `node plugin/scripts/install.js` |
 | `Python 3 não encontrado` | Instale o Python 3 e coloque no PATH. No Windows, desative o atalho da Store em "Aliases de execução de aplicativo" |
 | Acentos estranhos no pacote | Salve o `.task.md` em UTF-8 |
 | O OpenCode diz que não pode editar um caminho | O pacote citou um caminho absoluto de outra pasta. Use caminhos relativos à pasta em que a TUI abriu |
-| `A porta 4096 está em uso, mas não respondeu como OpenCode` | O OpenCode está travado ou a porta é de outro programa. Nenhuma janela nova é aberta. Veja a janela ou use `OC_PORT=4097` |
+| `serviço background indisponível` | Rode `opencode service start` e veja a mensagem |
 | `Não fechei: ...` | O `close` recusou: sessão ocupada, janela de outra pasta ou aberta à mão. O motivo vem na mensagem; janela aberta à mão você mesmo fecha |
 | `OpenCode sem resposta válida` | O servidor parou de responder durante o `wait`. Não quer dizer que a rodada terminou: veja a janela |
 | A rodada passou de 45 min | `wait` sai com timeout. Veja a TUI; o Claude decide se reenvia ou escala |
 
 ## Limitações
 
-- Uma TUI atende uma pasta. Para dois projetos ao mesmo tempo, use portas diferentes.
-- Não digite na TUI durante uma rodada: o envio usa o campo de prompt dela.
-- Os endpoints `/tui/*` e `/session/*` são da API do OpenCode e podem mudar entre versões. Testado com o OpenCode 1.19.
+- Uma TUI atende uma pasta. Dois projetos ao mesmo tempo usam duas janelas.
+- Não digite na TUI durante uma rodada: sua mensagem entra na mesma sessão.
+- Precisa do OpenCode 2; testado com o 2.6.6, no Linux. Para o OpenCode 1, use a versão 1.1.0 desta skill (commit `f7c260e`). A API do OpenCode pode mudar entre versões.
 - A janela é aberta no Windows (PowerShell `Start-Process`), no macOS (Terminal.app) e no Linux (`gnome-terminal`, `konsole` ou `x-terminal-emulator`). Em outros casos, abra à mão.
 - No macOS, o `close` encerra o OpenCode e libera a memória, mas a janela do Terminal continua aberta no prompt. Esse caminho não foi testado num Mac.
 
