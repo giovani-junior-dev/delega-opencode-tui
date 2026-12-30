@@ -93,7 +93,7 @@ tests/                                     testes (node --test)
 **macOS:** `brew install git python node`; o curl já vem no sistema.
 **Linux:** `sudo apt install git curl python3 nodejs` (ou o equivalente da sua distribuição). Para a janela abrir sozinha, é preciso ter `gnome-terminal`, `konsole` ou `x-terminal-emulator`.
 
-Instalar o OpenCode: `npm i -g opencode-ai` (ou veja outras formas em https://opencode.ai).
+Instalar o OpenCode 2: `npm i -g @opencode/cli`. O pacote antigo, `opencode-ai`, para na versão 1; se ele estiver instalado, rode antes `npm rm -g opencode-ai`.
 
 ## Instalação
 
@@ -309,6 +309,9 @@ $env:BRIDGE_GUARD=1; opencode --session <id>
 |---|---|
 | `a sessão ... não ficou na pasta ...` | O serviço do OpenCode não confirmou a pasta pedida. O script para sem abrir janela nem enviar nada. Confira se a pasta existe e a versão do OpenCode |
 | A janela não abre | Sem terminal gráfico (SSH ou servidor) ou Linux sem `gnome-terminal`/`konsole`. O script imprime o comando: rode-o em outro terminal e peça ao Claude para seguir com o id da sessão |
+| `A janela abriu e fechou antes de o OpenCode subir` | Windows: rode `opencode --version` no Prompt de Comando. Falhou lá → reinstale ou aponte `OC_OPENCODE` para o executável |
+| `O Windows não encerrou a janela` ou `não deixou consultar a janela` | Feche a janela no X, apague o arquivo que a mensagem mostra e repita. O script para para não abrir uma segunda TUI na mesma pasta |
+| `o Windows não deixou consultar os processos` | Rode `Get-CimInstance Win32_Process` no PowerShell e veja o erro: costuma ser política da máquina |
 | `A janela abriu, mas a TUI do OpenCode não subiu em 30 s` | Veja a mensagem na janela: OpenCode sem modelo (`opencode auth login`), versão antiga ou erro de config |
 | `AVISO: ... não ficou ocupada` | O envio não começou. Olhe a TUI: pode haver um diálogo aberto ou texto digitado no campo. Feche e peça para reenviar |
 | `bridge-dev` não aparece em `opencode debug agents` | Rode `/delega-opencode-tui:setup` ou `node plugin/scripts/install.js` |
@@ -324,7 +327,7 @@ $env:BRIDGE_GUARD=1; opencode --session <id>
 
 - Uma TUI atende uma pasta. Dois projetos ao mesmo tempo usam duas janelas.
 - Não digite na TUI durante uma rodada: sua mensagem entra na mesma sessão.
-- Precisa do OpenCode 2; testado com o 2.6.6, no Linux. Para o OpenCode 1, use a versão 1.1.0 desta skill (commit `f7c260e`). A API do OpenCode pode mudar entre versões.
+- Precisa do OpenCode 2; testado com o 2.6.6, no Linux. No Windows, use o Git Bash; o script precisa de `powershell.exe` e `cygpath`, que já vêm com o Windows e com o Git. Para o OpenCode 1, use a versão 1.1.0 desta skill (commit `f7c260e`). A API do OpenCode pode mudar entre versões.
 - A janela é aberta no Windows (PowerShell `Start-Process`), no macOS (Terminal.app) e no Linux (`gnome-terminal`, `konsole` ou `x-terminal-emulator`). Em outros casos, abra à mão.
 - No macOS, o `close` encerra o OpenCode e libera a memória, mas a janela do Terminal continua aberta no prompt. Esse caminho não foi testado num Mac.
 

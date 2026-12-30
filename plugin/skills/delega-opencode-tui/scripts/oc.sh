@@ -19,6 +19,12 @@ B="${OC_SERVICE_URL:-}"; PW="${OC_SERVICE_PASSWORD:-}"
 PY=""  # o primeiro que roda de verdade (no Windows, "python3" pode ser o atalho da Microsoft Store e não executa)
 for p in python3 python py; do "$p" --version >/dev/null 2>&1 && { PY="$p"; break; }; done
 [ -n "$PY" ] || { echo "Python 3 não encontrado no PATH (precisa de python3, python ou py)." >&2; exit 1; }
+py() { command "$PY" -X utf8 -I "$@" | tr -d '\r'; }  # no Windows, o Python termina a linha com \r\n e lê a entrada em cp1252
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS="" ;; esac
+JANELA_PADRAO="A janela abriu, mas a TUI do OpenCode não subiu em 30 s. Veja a janela."
+SEM_JANELA="Não achei um terminal para abrir. Rode você mesmo, em outra janela:"
+if [ -n "$WINDOWS" ]; then SEM_JANELA="O Windows não abriu a janela; o motivo está acima. Rode você mesmo, em outro Git Bash:"; fi
+MOTIVO="$JANELA_PADRAO"  # o que dizer quando a janela não sobe
 OP_BIN="${OC_OPENCODE:-}"
 if [ -z "$OP_BIN" ]; then OP_BIN="$(command -v opencode 2>/dev/null || true)"; fi
 cmd="${1:-}"; shift || true
@@ -36,7 +42,7 @@ servico() {  # descobre URL e senha do serviço OpenCode v2
   [ -n "$B" ] || { echo "OpenCode: serviço background indisponível (rode: opencode service start)." >&2; exit 1; }
   B="${B%/}"
   if [ -z "$PW" ]; then
-    PW="$("$PY" -I -c "
+    PW="$(py -c "
 import json, os
 try:
     print(json.load(open(os.path.expanduser('~/.config/opencode/service.json')))['password'], end='')
@@ -52,7 +58,7 @@ api() { curl -sS -m "${OC_HTTP_TIMEOUT:-30}" -u "opencode:$PW" "$@"; }
 estado() {  # ocupada | livre para a sessão $1; falha se a resposta não for válida
   local raw
   raw="$(api -m 20 "$B/api/session/active" 2>/dev/null)" || return 1
-  printf '%s' "$raw" | "$PY" -I -c "
+  printf '%s' "$raw" | py -c "
 import json,sys
 try: d=json.load(sys.stdin)
 except ValueError: sys.exit(1)
@@ -65,7 +71,7 @@ print('ocupada' if v is not None and t != 'idle' else 'livre')" "$1"
 rodada_terminou() {  # 0 = a última rodada (último user) chegou ao idle
   local raw
   raw="$(api -m 20 "$B/api/session/$1/message" 2>/dev/null)" || return 2
-  printf '%s' "$raw" | "$PY" -I -c "
+  printf '%s' "$raw" | py -c "
 import json,sys
 try: d=json.load(sys.stdin)
 except ValueError: sys.exit(2)
@@ -82,7 +88,7 @@ sys.exit(1)"
 na_pasta() {  # 0 = o serviço confirma que a sessão $1 está na pasta $2
   local raw
   raw="$(api -f -m 20 "$B/api/session/$1")" || return 1
-  printf '%s' "$raw" | "$PY" -I -c "
+  printf '%s' "$raw" | py -c "
 import json,os,sys
 try: d=json.load(sys.stdin)['data']['location']['directory']
 except (ValueError,KeyError,TypeError): sys.exit(1)
@@ -92,17 +98,21 @@ sys.exit(0 if isinstance(d,str) and d and n(d)==n(sys.argv[1]) else 1)" "$2"
 
 criar() {  # $1 título, $2 pasta; imprime o id da sessão só depois de confirmar a pasta
   local titulo="$1" dir="$2" body resp sid ag
-  body="$("$PY" -I -c 'import json,sys;print(json.dumps({"title":sys.argv[1],"location":{"directory":sys.argv[2]}}))' "$titulo" "$dir")"
+  if [ -n "$WINDOWS" ]; then dir="$(cygpath -m "$dir")" || return 1; fi
+  body="$(py -c 'import json,sys;print(json.dumps({"title":sys.argv[1],"location":{"directory":sys.argv[2]}}))' "$titulo" "$dir")"
   resp="$(api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$body" "$B/api/session")" || return 1
-  sid="$(printf '%s' "$resp" | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin)["data"]["id"])')" || return 1
+  sid="$(printf '%s' "$resp" | py -c 'import json,sys;print(json.load(sys.stdin)["data"]["id"])')" || return 1
+  # o id entra em linha de comando, URL e nome de arquivo
+  case "$sid" in ses_*[!A-Za-z0-9_-]*|ses_) sid="" ;; ses_*) ;; *) sid="" ;; esac
+  [ -n "$sid" ] || { echo "OpenCode: o serviço devolveu um id de sessão inválido. Parei antes de abrir a janela." >&2; return 1; }
   na_pasta "$sid" "$dir" || { echo "OpenCode: a sessão $sid não ficou na pasta $dir. Parei antes de abrir a janela; nada foi enviado ao modelo." >&2; return 1; }
-  ag="$("$PY" -I -c 'import json,sys;print(json.dumps({"agent":sys.argv[1]}))' "$AGENT")"
+  ag="$(py -c 'import json,sys;print(json.dumps({"agent":sys.argv[1]}))' "$AGENT")"
   api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$ag" "$B/api/session/$sid/agent" >/dev/null || return 1
   printf '%s' "$sid"
 }
 
 info_marca() {  # $1 arquivo de marca → linha 1 pid, linha 2 pasta
-  "$PY" -I -c "
+  py -c "
 import sys
 try:
     lines=open(sys.argv[1],encoding='utf-8').read().splitlines()
@@ -111,18 +121,94 @@ if len(lines)<2: sys.exit(1)
 print(lines[0]); print(lines[1])" "$1"
 }
 
+win() {  # $1 ação, o resto VAR=valor para o PowerShell. O script vai pronto; os dados, por variável: sem aspas para escapar.
+  local acao="$1" script; shift
+  case "$acao" in
+    abrir) script='
+      [Console]::OutputEncoding = [Text.Encoding]::UTF8
+      try {
+        # O cmd procura primeiro na pasta atual, que é a do projeto: caminho completo e busca na pasta desligada.
+        $env:NoDefaultCurrentDirectoryInExePath = "1"
+        $b = $env:OC_BIN
+        if (-not [IO.Path]::GetExtension($b)) { $b = ".exe", ".cmd", ".bat" | ForEach-Object { $env:OC_BIN + $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+        if (-not $b -or -not (Test-Path -LiteralPath $b)) { throw ("Não achei o executável do OpenCode em " + $env:OC_BIN + " (.exe, .cmd ou .bat). Reinstale o OpenCode ou aponte OC_OPENCODE para ele.") }
+        $q = [string][char]34
+        # "set PWD=": o PWD herdado do Git Bash faz o opencode abrir na pasta errada.
+        $c = "/k " + $q + "set PWD=&& set BRIDGE_GUARD=1&& " + $q + $b + $q + " --session " + $env:OC_SID + $q
+        $p = Start-Process $env:ComSpec -WorkingDirectory $env:OC_PASTA -ArgumentList $c -PassThru -ErrorAction Stop
+        [Console]::Out.Write($p.Id)
+      } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }' ;;
+    # 0 subiu · 2 a janela fechou · 3 aberta sem o OpenCode · 4 o Windows não deixou consultar
+    esperar) script='
+      $fim = (Get-Date).AddSeconds(30); $vistos = 0
+      do {
+        if (-not (Get-Process -Id $env:OC_JANELA -ErrorAction SilentlyContinue)) { exit 2 }
+        try { $filhos = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + $env:OC_JANELA) -ErrorAction Stop) } catch { exit 4 }
+        if (@($filhos | Where-Object { $_.CommandLine -like ("*" + $env:OC_SID + "*") }).Count) { $vistos++ } else { $vistos = 0 }
+        if ($vistos -ge 3) { exit 0 }
+        Start-Sleep -Milliseconds 500
+      } while ((Get-Date) -lt $fim)
+      exit 3' ;;
+    # 0 viva ou encerrada · 10 já não existe (1 é erro do próprio PowerShell) · 4 o Windows não deixou consultar · 5 não encerrou
+    # Confere a sessão na linha de comando: o Windows reaproveita o número do processo.
+    viva|fechar) script='
+      try { $j = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $env:OC_JANELA) -ErrorAction Stop } catch { exit 4 }
+      if (-not $j -or $j.Name -ne "cmd.exe") { exit 10 }
+      if (-not $j.CommandLine) { exit 4 }
+      if ($j.CommandLine -notlike ("*" + $env:OC_SID + "*")) { exit 10 }
+      if ($env:OC_ACAO -eq "viva") { exit 0 }
+      taskkill.exe /PID $env:OC_JANELA /T /F | Out-Null
+      foreach ($n in 1..10) {
+        if (-not (Get-Process -Id $env:OC_JANELA -ErrorAction SilentlyContinue)) { exit 0 }
+        Start-Sleep -Milliseconds 200
+      }
+      exit 5' ;;
+  esac
+  env OC_ACAO="$acao" "$@" powershell.exe -NoProfile -NonInteractive -Command "$script"
+}
+
+comando_manual() {  # $1 pasta, $2 sid: a linha que a pessoa cola no terminal
+  printf '  cd %q && BRIDGE_GUARD=1 %q --session %s\n' "$1" "${OP_BIN:-opencode}" "$2"
+}
+
+abrir_no_windows() {  # $1 pasta, $2 sid, $3 marca, $4 caminho completo do opencode. Quem escreve a marca é este script, não a janela.
+  local id
+  case "$4" in /*|[A-Za-z]:*) ;; *) echo "O caminho do OpenCode não é completo ($4). Aponte OC_OPENCODE para o executável." >&2; return 1 ;; esac
+  # antes de abrir: sem a marca, a janela ficaria aberta e fora do alcance do close
+  { : > "$3.teste" && rm -f "$3.teste"; } 2>/dev/null || { echo "Não consigo gravar em $MARCA_DIR, onde guardo quais janelas abri. Libere a escrita nessa pasta." >&2; return 1; }
+  id="$(win abrir OC_PASTA="$(cygpath -w "$1")" OC_BIN="$(cygpath -w "$4")" OC_SID="$2" | tr -d '\r\n')" || return 1
+  case "$id" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n%s\n' "$id" "$1" > "$3"
+}
+
+esperar_no_windows() {  # $1 sid, $2 marca. Em caso de falha, MOTIVO diz o que houve e o que fazer.
+  local id dir rc=0
+  id="$(info_marca "$2" | sed -n '1p')"; dir="$(info_marca "$2" | sed -n '2p')"
+  win esperar OC_JANELA="$id" OC_SID="$1" >/dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    2) rm -f "$2"
+       MOTIVO="A janela abriu e fechou antes de o OpenCode subir. Rode 'opencode --version' no Prompt de Comando do Windows: se falhar lá, reinstale o OpenCode ou aponte OC_OPENCODE para o executável." ;;
+    3) MOTIVO="$JANELA_PADRAO Leia a mensagem na janela (comando não encontrado, falta de login ou erro de config), corrija, feche com: oc.sh close \"$dir\" e abra de novo." ;;
+    *) MOTIVO="A janela abriu, mas o Windows não deixou consultar os processos (código $rc), então não sei se o OpenCode subiu. No PowerShell, rode 'Get-CimInstance Win32_Process' e veja o erro. Se a TUI estiver aberta na janela, feche-a antes de tentar de novo." ;;
+  esac
+  return 1
+}
+
+janela_viva() {  # $1 marca. 0 viva, 10 fechada, outro: não deu para saber. Fora do Windows a própria janela apaga a marca ao fechar.
+  [ -n "$WINDOWS" ] || return 0
+  win viva OC_JANELA="$(info_marca "$1" | sed -n '1p')" OC_SID="${1##*/janela-}" >/dev/null 2>&1
+}
+
 abrir_janela() {  # $1 pasta, $2 sid. Abre a TUI numa janela nova (já na sessão $2) com a trava ligada.
   local dir="$1" sid="$2" marca="$MARCA_DIR/janela-$2" run bin qdir qbin qmarca
   [ -n "$OP_BIN" ] || { echo "opencode não está no PATH. Instale o OpenCode (https://opencode.ai)." >&2; return 1; }
   bin="$OP_BIN"
   if [ "${bin#/}" = "$bin" ]; then bin="$(command -v "$bin" 2>/dev/null || echo "$bin")"; fi
+  if [ -n "$WINDOWS" ]; then abrir_no_windows "$dir" "$sid" "$marca" "$bin"; return; fi
   printf -v qdir '%q' "$dir"; printf -v qbin '%q' "$bin"; printf -v qmarca '%q' "$marca"
   run="cd $qdir && printf '%s\n%s\n' \"\$BASHPID\" \"\$PWD\" > $qmarca && BRIDGE_GUARD=1 $qbin --session $sid; rm -f $qmarca"
   case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*)
-      local w; w="$(command -v cygpath >/dev/null 2>&1 && cygpath -w "$dir" || echo "$dir")"
-      # "set PWD=": o PWD herdado do Git Bash faz o opencode abrir na pasta errada.
-      powershell.exe -NoProfile -Command "Start-Process cmd -WorkingDirectory '$w' -ArgumentList '/k \"set PWD=&& set BRIDGE_GUARD=1&& $bin --session $sid\"'" ;;
     Darwin)
       osascript -e "tell application \"Terminal\" to do script \"cd \\\"$dir\\\" && printf '%s\\\\n%s\\\\n' \\\$BASHPID \\\"\\\$PWD\\\" > \\\"$marca\\\" && BRIDGE_GUARD=1 $bin --session $sid\"" \
                 -e 'tell application "Terminal" to activate' >/dev/null ;;
@@ -138,6 +224,7 @@ abrir_janela() {  # $1 pasta, $2 sid. Abre a TUI numa janela nova (já na sessã
 
 esperar_janela() {  # $1 sid: espera a TUI subir (marca escrita e processo opencode da sessão vivo)
   local sid="$1" marca="$MARCA_DIR/janela-$1" t0=$SECONDS
+  if [ -n "$WINDOWS" ]; then esperar_no_windows "$sid" "$marca"; return; fi
   until [ -f "$marca" ] && pgrep -f -- "opencode.*--session $sid" >/dev/null 2>&1; do
     if (( SECONDS - t0 > 30 )); then return 1; fi
     sleep 0.3
@@ -151,10 +238,20 @@ arvore() {  # o pid $1 e todos os descendentes
   echo "$1"; local f; for f in $(pgrep -P "$1" 2>/dev/null); do arvore "$f"; done
 }
 
+sem_controle() {  # $1 marca, $2 código do win: a janela pode estar aberta, então a marca fica
+  local porque="não deixou consultar a janela"; if [ "$2" = 5 ]; then porque="não encerrou a janela"; fi
+  echo "O Windows $porque da sessão ${1##*/janela-} (código $2). Feche a janela você mesmo, apague $1 e repita." >&2
+}
+
 fechar_uma() {  # $1 arquivo de marca: encerra a janela aberta pelo oc.sh e apaga a marca
-  local marca="$1" sid pid pids alvo="" p args
+  local marca="$1" sid pid pids alvo="" p args rc=0
   sid="${marca##*/janela-}"
   pid="$(info_marca "$marca" 2>/dev/null | sed -n '1p' || true)"
+  if [ -n "$WINDOWS" ]; then
+    win fechar OC_JANELA="$pid" OC_SID="$sid" >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0|10) ;; *) sem_controle "$marca" "$rc"; return 1 ;; esac
+    rm -f "$marca"; return
+  fi
   p="$pid"
   # sobe até o processo da janela do terminal (ex.: cliente ptyxis) que carrega a marca na linha de comando
   while [ -n "$p" ] && [ "$p" != "1" ] && [ "$p" != "0" ]; do
@@ -176,13 +273,13 @@ case "$cmd" in
     servico
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
-      echo "Não achei um terminal para abrir. Rode você mesmo, em outra janela:" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 $OP_BIN --session $S" >&2
+      echo "$SEM_JANELA" >&2
+      comando_manual "$DIR" "$S" >&2
       echo "e depois use send/wait/report com $S." >&2
       exit 1
     fi
     if ! esperar_janela "$S"; then
-      echo "A janela abriu, mas a TUI do OpenCode não subiu em 30 s. Veja a janela." >&2
+      echo "$MOTIVO" >&2
       exit 1
     fi
     echo "$S"
@@ -191,7 +288,7 @@ case "$cmd" in
     servico
     echo "serviço: $B"
     active="$(api -m 20 "$B/api/session/active")" || { echo "OpenCode fora do ar em $B." >&2; exit 1; }
-    printf '%s' "$active" | "$PY" -I -c "
+    printf '%s' "$active" | py -c "
 import json,sys
 try: d=json.load(sys.stdin).get('data',{})
 except Exception: print('resposta inválida'); sys.exit(1)
@@ -203,6 +300,9 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     newest=""
     for m in "$MARCA_DIR"/janela-ses_*; do
       [ -e "$m" ] || continue
+      rc=0; janela_viva "$m" || rc=$?
+      if [ "$rc" = 10 ]; then rm -f "$m"; continue; fi
+      [ "$rc" = 0 ] || { sem_controle "$m" "$rc"; exit 1; }
       if [ -z "$newest" ] || [ "$m" -nt "$newest" ]; then newest="$m"; fi
     done
     if [ -n "$newest" ]; then DIR="$(info_marca "$newest" 2>/dev/null | sed -n '2p' || true)"; fi
@@ -220,11 +320,11 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     done
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
-      echo "Não achei um terminal para abrir. Rode você mesmo, em outra janela:" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 $OP_BIN --session $S" >&2
+      echo "$SEM_JANELA" >&2
+      comando_manual "$DIR" "$S" >&2
       exit 1
     fi
-    esperar_janela "$S" || { echo "A janela abriu, mas a TUI do OpenCode não subiu em 30 s. Veja a janela." >&2; exit 1; }
+    esperar_janela "$S" || { echo "$MOTIVO" >&2; exit 1; }
     echo "$S"
     ;;
   send)
@@ -232,7 +332,7 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     [ -f "$T" ] || { echo "pacote não encontrado: $T" >&2; exit 1; }
     servico
     J="$(mktemp)"; trap 'rm -f "$J"' EXIT
-    "$PY" -I -c "
+    py -c "
 import json,sys
 t=open(sys.argv[1],encoding='utf-8').read()
 open(sys.argv[3],'w',encoding='utf-8').write(json.dumps({'text':sys.argv[2]+'\n\n'+t}, ensure_ascii=False))
@@ -268,7 +368,7 @@ open(sys.argv[3],'w',encoding='utf-8').write(json.dumps({'text':sys.argv[2]+'\n\
   report)
     S="${1:?sid}"; O="${2:-}"
     servico
-    if ! api -f -m 60 "$B/api/session/$S/message" | "$PY" -I "$D/relatorio.py" ${O:+--out "$O"}; then
+    if ! api -f -m 60 "$B/api/session/$S/message" | py "$D/relatorio.py" ${O:+--out "$O"}; then
       echo "OpenCode: falha ao ler o relatório de $S." >&2; exit 1
     fi
     ;;
