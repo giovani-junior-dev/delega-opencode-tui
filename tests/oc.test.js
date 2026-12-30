@@ -178,6 +178,81 @@ test("open e new: pasta errada ou sem confirmação para com erro, sem janela e 
   }
 })
 
+// Git Bash simulado: sem pgrep nem ps e com um PowerShell falso; com cr, o Python termina a linha com \r\n.
+// "janela" escolhe o que o Windows faria: abre, recusa, fecha sozinha, trava sem OpenCode ou não deixa consultar.
+const windows = (t, janela = "abre", cr = false) => {
+  const casa = pasta(t), bin = pasta(t), log = path.join(casa, "powershell.log")
+  const script = (nome, corpo) => fs.writeFileSync(path.join(bin, nome), `#!/bin/bash\n${corpo}\n`, { mode: 0o755 })
+  const python = spawnSync("bash", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim()
+  script("uname", "echo MINGW64_NT-10.0-26100")
+  script("cygpath", `p="$2"; [ "$1" = -w ] && p="\${p//\\//\\\\}"; echo "C:$p"`)
+  script("pgrep", "exit 127"); script("ps", "exit 127")
+  if (cr) script("python3", `set -o pipefail; "${python}" "$@" | sed 's/$/\\r/'`)
+  script("opencode", "exit 0")
+  script("powershell.exe", `echo "$OC_ACAO|$OC_PASTA|$OC_BIN|$OC_SID|$OC_JANELA" >> "${log}"
+case "$OC_ACAO" in
+  abrir) ${janela === "recusa" ? 'echo "Acesso negado" >&2; exit 1' : 'printf "4242\\r\\n"'} ;;
+  esperar) exit ${{ abre: 0, "fecha sozinha": 2, trava: 3, "sem consulta": 4 }[janela] ?? 0} ;;
+  viva) exit ${janela === "fechada à mão" ? 1 : 0} ;;
+esac`)
+  const env = { HOME: casa, PATH: bin + path.delimiter + process.env.PATH }
+  return { casa, env, chamadas: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(l => l.split("|")) : [] }
+}
+
+for (const cmd of ["open", "new"]) test(`Windows, ${cmd}: abre sem depender da marca da janela nem do pgrep`, soLinux, async t => {
+  const { casa, env, chamadas } = windows(t, "abre", cmd === "new"), dir = path.join(pasta(t), "minha ação")
+  fs.mkdirSync(dir)
+  const { url, sessoes } = await servico(t, casa)
+  const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], env, dir)
+  assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /^ses_nova$/m)
+  assert.equal(sessoes.ses_nova.location.directory, `C:${dir}`)
+  const [abrir, esperar] = chamadas()
+  assert.deepEqual(abrir.slice(0, 4), ["abrir", `C:${dir.replaceAll("/", "\\")}`, "opencode", "ses_nova"])
+  assert.deepEqual([esperar[0], esperar[3], esperar[4]], ["esperar", "ses_nova", "4242"])
+
+  const f = await oc(url, ["close", dir], env)
+  assert.equal(f.codigo, 0, f.saida); assert.match(f.saida, /fechada/)
+  assert.deepEqual(chamadas().at(-1).filter(Boolean), ["fechar", "ses_nova", "4242"])
+  assert.match((await oc(url, ["close", dir], env)).saida, /janela já fechada/)
+})
+
+test("Windows: OC_OPENCODE vai para o cmd como caminho do Windows, entre aspas", soLinux, async t => {
+  const { casa, env, chamadas } = windows(t), dir = pasta(t), { url } = await servico(t, casa)
+  const r = await oc(url, ["open", dir, "01-x"], { ...env, OC_OPENCODE: "/c/meus programas/opencode.exe" })
+  assert.equal(r.codigo, 0, r.saida); assert.equal(chamadas()[0][2], '"C:\\c\\meus programas\\opencode.exe"')
+})
+
+for (const [janela, motivo, acao] of [
+  ["recusa", /Acesso negado/, /Rode você mesmo/],
+  ["fecha sozinha", /fechou/, /opencode --version/],
+  ["trava", /não subiu em 30 s/, /mensagem na janela.*oc\.sh close/s],
+  ["sem consulta", /não deixou consultar/, /Get-CimInstance/],
+]) test(`Windows, janela que ${janela}: diz o motivo e o que fazer, sem dar a sessão como aberta`, soLinux, async t => {
+  const { casa, env } = windows(t, janela), dir = pasta(t), { url, pedidos } = await servico(t, casa)
+  const r = await oc(url, ["open", dir, "01-x"], env)
+  assert.equal(r.codigo, 1, r.saida); assert.match(r.saida, motivo); assert.match(r.saida, acao); assert.doesNotMatch(r.saida, /^ses_nova$/m)
+  assert.ok(!pedidos.some(p => p.url.endsWith("/prompt")))
+})
+
+test("Windows, new: janela fechada à mão não puxa a sessão nova para a pasta antiga", soLinux, async t => {
+  const { casa, env } = windows(t, "fechada à mão"), antiga = pasta(t), atual = pasta(t), { url, sessoes } = await servico(t, casa)
+  fs.mkdirSync(path.join(casa, ".cache", "delega-opencode-tui"), { recursive: true })
+  fs.writeFileSync(path.join(casa, ".cache", "delega-opencode-tui", "janela-ses_a"), `4242\n${antiga}\n`)
+  const r = await oc(url, ["new", "01-x"], env, atual)
+  assert.equal(r.codigo, 0, r.saida); assert.equal(sessoes.ses_nova.location.directory, `C:${atual}`)
+})
+
+test("Windows, wait e send: o \\r do Python não esconde o fim da rodada", soLinux, async t => {
+  const { env } = windows(t, "abre", true), tarefa = path.join(pasta(t), "t.md"); fs.writeFileSync(tarefa, "ação")
+  const { url } = await servidor(t, (req, res) => {
+    if (req.url === "/api/session/active") res.end(JSON.stringify({ data: {} }))
+    else if (req.url.endsWith("/prompt")) res.end("{}")
+    else if (req.url === "/api/session/ses_a/message") res.end(JSON.stringify({ data: [{ type: "idle", time: { created: 9 } }, { type: "user", time: { created: 1 } }] }))
+  })
+  const e = await oc(url, ["send", "ses_a", tarefa, "frase"], env); assert.equal(e.codigo, 0, e.saida)
+  const r = await oc(url, ["wait", "ses_a", "3"], env); assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /livre: ses_a/)
+})
+
 test("close: recusa sessão ocupada, ignora outra pasta e fecha a janela da pasta", async t => {
   const dir = pasta(t), outra = pasta(t), casa = pasta(t)
   const cache = path.join(casa, ".cache", "delega-opencode-tui")
