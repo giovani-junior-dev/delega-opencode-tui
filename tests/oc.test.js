@@ -263,13 +263,20 @@ test("Windows: funciona quando só o launcher py existe", soLinux, async t => {
   assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /^ses_nova$/m)
 })
 
-for (const cmd of ["open", "new"]) test(`Windows, ${cmd}: o comando para abrir à mão funciona com espaço no caminho`, soLinux, async t => {
-  const { casa, bin, env, script } = windows(t, "recusa"), dir = path.join(pasta(t), "minha loja"), { url } = await servico(t, casa)
-  fs.mkdirSync(dir); fs.mkdirSync(path.join(bin, "meus programas")); script("meus programas/opencode", 'echo "$PWD|$*"')
-  const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], { ...env, OC_OPENCODE: path.join(bin, "meus programas", "opencode") }, dir)
+for (const cmd of ["open", "new"]) test(`Windows, ${cmd}: o comando para abrir à mão funciona com espaço e $ no caminho`, soLinux, async t => {
+  const { casa, bin, env, script } = windows(t, "recusa"), dir = path.join(pasta(t), "minha loja $2026"), { url } = await servico(t, casa)
+  fs.mkdirSync(dir); fs.mkdirSync(path.join(bin, "meus $Apps")); script("meus $Apps/opencode", 'echo "$PWD|$*"')
+  const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], { ...env, OC_OPENCODE: path.join(bin, "meus $Apps", "opencode") }, dir)
   assert.equal(r.codigo, 1, r.saida)
   const linha = r.saida.split("\n").find(l => l.startsWith("  cd "))
   assert.equal(spawnSync("bash", ["-c", linha], { encoding: "utf8" }).stdout.trim(), `${dir}|--session ses_nova`)
+})
+
+test("Windows, open: sem poder gravar a marca, para antes de abrir a janela", soLinux, async t => {
+  const { casa, env, chamadas } = windows(t), dir = pasta(t), { url } = await servico(t, casa)
+  fs.writeFileSync(path.join(casa, ".cache"), "")  // ocupa o lugar da pasta do cache
+  const r = await oc(url, ["open", dir, "01-x"], env)
+  assert.equal(r.codigo, 1, r.saida); assert.match(r.saida, /Não consigo gravar em/); assert.deepEqual(chamadas(), [])
 })
 
 test("open: recusa id de sessão com caractere de comando", soLinux, async t => {

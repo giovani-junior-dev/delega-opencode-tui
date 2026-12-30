@@ -167,9 +167,15 @@ win() {  # $1 ação, o resto VAR=valor para o PowerShell. O script vai pronto; 
   env OC_ACAO="$acao" "$@" powershell.exe -NoProfile -NonInteractive -Command "$script"
 }
 
+comando_manual() {  # $1 pasta, $2 sid: a linha que a pessoa cola no terminal
+  printf '  cd %q && BRIDGE_GUARD=1 %q --session %s\n' "$1" "${OP_BIN:-opencode}" "$2"
+}
+
 abrir_no_windows() {  # $1 pasta, $2 sid, $3 marca, $4 caminho completo do opencode. Quem escreve a marca é este script, não a janela.
   local id
   case "$4" in /*|[A-Za-z]:*) ;; *) echo "O caminho do OpenCode não é completo ($4). Aponte OC_OPENCODE para o executável." >&2; return 1 ;; esac
+  # antes de abrir: sem a marca, a janela ficaria aberta e fora do alcance do close
+  { : > "$3.teste" && rm -f "$3.teste"; } 2>/dev/null || { echo "Não consigo gravar em $MARCA_DIR, onde guardo quais janelas abri. Libere a escrita nessa pasta." >&2; return 1; }
   id="$(win abrir OC_PASTA="$(cygpath -w "$1")" OC_BIN="$(cygpath -w "$4")" OC_SID="$2" | tr -d '\r\n')" || return 1
   case "$id" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s\n%s\n' "$id" "$1" > "$3"
@@ -268,7 +274,7 @@ case "$cmd" in
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
       echo "$SEM_JANELA" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 \"$OP_BIN\" --session $S" >&2
+      comando_manual "$DIR" "$S" >&2
       echo "e depois use send/wait/report com $S." >&2
       exit 1
     fi
@@ -315,7 +321,7 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
       echo "$SEM_JANELA" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 \"$OP_BIN\" --session $S" >&2
+      comando_manual "$DIR" "$S" >&2
       exit 1
     fi
     esperar_janela "$S" || { echo "$MOTIVO" >&2; exit 1; }

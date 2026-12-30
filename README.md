@@ -93,7 +93,7 @@ tests/                                     testes (node --test)
 **macOS:** `brew install git python node`; o curl já vem no sistema.
 **Linux:** `sudo apt install git curl python3 nodejs` (ou o equivalente da sua distribuição). Para a janela abrir sozinha, é preciso ter `gnome-terminal`, `konsole` ou `x-terminal-emulator`.
 
-Instalar o OpenCode: `npm i -g opencode-ai` (ou veja outras formas em https://opencode.ai).
+Instalar o OpenCode 2: `npm i -g @opencode/cli`. O pacote antigo, `opencode-ai`, para na versão 1; se ele estiver instalado, rode antes `npm rm -g opencode-ai`.
 
 ## Instalação
 
