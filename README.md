@@ -310,6 +310,7 @@ $env:BRIDGE_GUARD=1; opencode --session <id>
 | `a sessão ... não ficou na pasta ...` | O serviço do OpenCode não confirmou a pasta pedida. O script para sem abrir janela nem enviar nada. Confira se a pasta existe e a versão do OpenCode |
 | A janela não abre | Sem terminal gráfico (SSH ou servidor) ou Linux sem `gnome-terminal`/`konsole`. O script imprime o comando: rode-o em outro terminal e peça ao Claude para seguir com o id da sessão |
 | `A janela abriu e fechou antes de o OpenCode subir` | Windows: rode `opencode --version` no Prompt de Comando. Falhou lá → reinstale ou aponte `OC_OPENCODE` para o executável |
+| `O Windows não encerrou a janela` ou `não deixou consultar a janela` | Feche a janela no X, apague o arquivo que a mensagem mostra e repita. O script para para não abrir uma segunda TUI na mesma pasta |
 | `o Windows não deixou consultar os processos` | Rode `Get-CimInstance Win32_Process` no PowerShell e veja o erro: costuma ser política da máquina |
 | `A janela abriu, mas a TUI do OpenCode não subiu em 30 s` | Veja a mensagem na janela: OpenCode sem modelo (`opencode auth login`), versão antiga ou erro de config |
 | `AVISO: ... não ficou ocupada` | O envio não começou. Olhe a TUI: pode haver um diálogo aberto ou texto digitado no campo. Feche e peça para reenviar |

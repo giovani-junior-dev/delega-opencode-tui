@@ -19,7 +19,7 @@ B="${OC_SERVICE_URL:-}"; PW="${OC_SERVICE_PASSWORD:-}"
 PY=""  # o primeiro que roda de verdade (no Windows, "python3" pode ser o atalho da Microsoft Store e não executa)
 for p in python3 python py; do "$p" --version >/dev/null 2>&1 && { PY="$p"; break; }; done
 [ -n "$PY" ] || { echo "Python 3 não encontrado no PATH (precisa de python3, python ou py)." >&2; exit 1; }
-py() { "$PY" -X utf8 -I "$@" | tr -d '\r'; }  # no Windows, o Python termina a linha com \r\n e lê a entrada em cp1252
+py() { command "$PY" -X utf8 -I "$@" | tr -d '\r'; }  # no Windows, o Python termina a linha com \r\n e lê a entrada em cp1252
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; *) WINDOWS="" ;; esac
 JANELA_PADRAO="A janela abriu, mas a TUI do OpenCode não subiu em 30 s. Veja a janela."
 SEM_JANELA="Não achei um terminal para abrir. Rode você mesmo, em outra janela:"
@@ -102,6 +102,9 @@ criar() {  # $1 título, $2 pasta; imprime o id da sessão só depois de confirm
   body="$(py -c 'import json,sys;print(json.dumps({"title":sys.argv[1],"location":{"directory":sys.argv[2]}}))' "$titulo" "$dir")"
   resp="$(api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$body" "$B/api/session")" || return 1
   sid="$(printf '%s' "$resp" | py -c 'import json,sys;print(json.load(sys.stdin)["data"]["id"])')" || return 1
+  # o id entra em linha de comando, URL e nome de arquivo
+  case "$sid" in ses_*[!A-Za-z0-9_-]*|ses_) sid="" ;; ses_*) ;; *) sid="" ;; esac
+  [ -n "$sid" ] || { echo "OpenCode: o serviço devolveu um id de sessão inválido. Parei antes de abrir a janela." >&2; return 1; }
   na_pasta "$sid" "$dir" || { echo "OpenCode: a sessão $sid não ficou na pasta $dir. Parei antes de abrir a janela; nada foi enviado ao modelo." >&2; return 1; }
   ag="$(py -c 'import json,sys;print(json.dumps({"agent":sys.argv[1]}))' "$AGENT")"
   api -f -m 20 -X POST -H 'Content-Type: application/json' -d "$ag" "$B/api/session/$sid/agent" >/dev/null || return 1
@@ -124,10 +127,15 @@ win() {  # $1 ação, o resto VAR=valor para o PowerShell. O script vai pronto; 
     abrir) script='
       [Console]::OutputEncoding = [Text.Encoding]::UTF8
       try {
+        # O cmd procura primeiro na pasta atual, que é a do projeto: caminho completo e busca na pasta desligada.
+        $env:NoDefaultCurrentDirectoryInExePath = "1"
+        $b = $env:OC_BIN
+        if (-not [IO.Path]::GetExtension($b)) { $b = ".exe", ".cmd", ".bat" | ForEach-Object { $env:OC_BIN + $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+        if (-not $b -or -not (Test-Path -LiteralPath $b)) { throw ("Não achei o executável do OpenCode em " + $env:OC_BIN + " (.exe, .cmd ou .bat). Reinstale o OpenCode ou aponte OC_OPENCODE para ele.") }
         $q = [string][char]34
         # "set PWD=": o PWD herdado do Git Bash faz o opencode abrir na pasta errada.
-        $c = "/k " + $q + "set PWD=&& set BRIDGE_GUARD=1&& " + $env:OC_BIN + " --session " + $env:OC_SID + $q
-        $p = Start-Process cmd -WorkingDirectory $env:OC_PASTA -ArgumentList $c -PassThru -ErrorAction Stop
+        $c = "/k " + $q + "set PWD=&& set BRIDGE_GUARD=1&& " + $q + $b + $q + " --session " + $env:OC_SID + $q
+        $p = Start-Process $env:ComSpec -WorkingDirectory $env:OC_PASTA -ArgumentList $c -PassThru -ErrorAction Stop
         [Console]::Out.Write($p.Id)
       } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }' ;;
     # 0 subiu · 2 a janela fechou · 3 aberta sem o OpenCode · 4 o Windows não deixou consultar
@@ -141,20 +149,28 @@ win() {  # $1 ação, o resto VAR=valor para o PowerShell. O script vai pronto; 
         Start-Sleep -Milliseconds 500
       } while ((Get-Date) -lt $fim)
       exit 3' ;;
+    # 0 viva ou encerrada · 1 já não existe · 4 o Windows não deixou consultar · 5 não encerrou
     # Confere a sessão na linha de comando: o Windows reaproveita o número do processo.
     viva|fechar) script='
-      $j = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $env:OC_JANELA) -ErrorAction SilentlyContinue
-      if (-not $j -or $j.CommandLine -notlike ("*" + $env:OC_SID + "*")) { exit 1 }
-      if ($env:OC_ACAO -eq "fechar") { taskkill.exe /PID $env:OC_JANELA /T /F | Out-Null }
-      exit 0' ;;
+      try { $j = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $env:OC_JANELA) -ErrorAction Stop } catch { exit 4 }
+      if (-not $j -or $j.Name -ne "cmd.exe") { exit 1 }
+      if (-not $j.CommandLine) { exit 4 }
+      if ($j.CommandLine -notlike ("*" + $env:OC_SID + "*")) { exit 1 }
+      if ($env:OC_ACAO -eq "viva") { exit 0 }
+      taskkill.exe /PID $env:OC_JANELA /T /F | Out-Null
+      foreach ($n in 1..10) {
+        if (-not (Get-Process -Id $env:OC_JANELA -ErrorAction SilentlyContinue)) { exit 0 }
+        Start-Sleep -Milliseconds 200
+      }
+      exit 5' ;;
   esac
   env OC_ACAO="$acao" "$@" powershell.exe -NoProfile -NonInteractive -Command "$script"
 }
 
-abrir_no_windows() {  # $1 pasta, $2 sid, $3 marca. Quem escreve a marca é este script, não a janela.
-  local bin=opencode id
-  if [ -n "${OC_OPENCODE:-}" ]; then bin="\"$(cygpath -w "$OC_OPENCODE")\""; fi
-  id="$(win abrir OC_PASTA="$(cygpath -w "$1")" OC_BIN="$bin" OC_SID="$2" | tr -d '\r\n')" || return 1
+abrir_no_windows() {  # $1 pasta, $2 sid, $3 marca, $4 caminho completo do opencode. Quem escreve a marca é este script, não a janela.
+  local id
+  case "$4" in /*|[A-Za-z]:*) ;; *) echo "O caminho do OpenCode não é completo ($4). Aponte OC_OPENCODE para o executável." >&2; return 1 ;; esac
+  id="$(win abrir OC_PASTA="$(cygpath -w "$1")" OC_BIN="$(cygpath -w "$4")" OC_SID="$2" | tr -d '\r\n')" || return 1
   case "$id" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s\n%s\n' "$id" "$1" > "$3"
 }
@@ -173,7 +189,7 @@ esperar_no_windows() {  # $1 sid, $2 marca. Em caso de falha, MOTIVO diz o que h
   return 1
 }
 
-janela_viva() {  # $1 marca. Fora do Windows a própria janela apaga a marca ao fechar.
+janela_viva() {  # $1 marca. 0 viva, 1 fechada, outro: não deu para saber. Fora do Windows a própria janela apaga a marca ao fechar.
   [ -n "$WINDOWS" ] || return 0
   win viva OC_JANELA="$(info_marca "$1" | sed -n '1p')" OC_SID="${1##*/janela-}" >/dev/null 2>&1
 }
@@ -183,7 +199,7 @@ abrir_janela() {  # $1 pasta, $2 sid. Abre a TUI numa janela nova (já na sessã
   [ -n "$OP_BIN" ] || { echo "opencode não está no PATH. Instale o OpenCode (https://opencode.ai)." >&2; return 1; }
   bin="$OP_BIN"
   if [ "${bin#/}" = "$bin" ]; then bin="$(command -v "$bin" 2>/dev/null || echo "$bin")"; fi
-  if [ -n "$WINDOWS" ]; then abrir_no_windows "$dir" "$sid" "$marca"; return; fi
+  if [ -n "$WINDOWS" ]; then abrir_no_windows "$dir" "$sid" "$marca" "$bin"; return; fi
   printf -v qdir '%q' "$dir"; printf -v qbin '%q' "$bin"; printf -v qmarca '%q' "$marca"
   run="cd $qdir && printf '%s\n%s\n' \"\$BASHPID\" \"\$PWD\" > $qmarca && BRIDGE_GUARD=1 $qbin --session $sid; rm -f $qmarca"
   case "$(uname -s)" in
@@ -216,11 +232,20 @@ arvore() {  # o pid $1 e todos os descendentes
   echo "$1"; local f; for f in $(pgrep -P "$1" 2>/dev/null); do arvore "$f"; done
 }
 
+sem_controle() {  # $1 marca, $2 código do win: a janela pode estar aberta, então a marca fica
+  local porque="não deixou consultar a janela"; if [ "$2" = 5 ]; then porque="não encerrou a janela"; fi
+  echo "O Windows $porque da sessão ${1##*/janela-} (código $2). Feche a janela você mesmo, apague $1 e repita." >&2
+}
+
 fechar_uma() {  # $1 arquivo de marca: encerra a janela aberta pelo oc.sh e apaga a marca
-  local marca="$1" sid pid pids alvo="" p args
+  local marca="$1" sid pid pids alvo="" p args rc=0
   sid="${marca##*/janela-}"
   pid="$(info_marca "$marca" 2>/dev/null | sed -n '1p' || true)"
-  if [ -n "$WINDOWS" ]; then win fechar OC_JANELA="$pid" OC_SID="$sid" >/dev/null 2>&1 || true; rm -f "$marca"; return; fi
+  if [ -n "$WINDOWS" ]; then
+    win fechar OC_JANELA="$pid" OC_SID="$sid" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -gt 1 ]; then sem_controle "$marca" "$rc"; return 1; fi
+    rm -f "$marca"; return
+  fi
   p="$pid"
   # sobe até o processo da janela do terminal (ex.: cliente ptyxis) que carrega a marca na linha de comando
   while [ -n "$p" ] && [ "$p" != "1" ] && [ "$p" != "0" ]; do
@@ -269,7 +294,9 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     newest=""
     for m in "$MARCA_DIR"/janela-ses_*; do
       [ -e "$m" ] || continue
-      if ! janela_viva "$m"; then rm -f "$m"; continue; fi
+      rc=0; janela_viva "$m" || rc=$?
+      if [ "$rc" = 1 ]; then rm -f "$m"; continue; fi
+      [ "$rc" = 0 ] || { sem_controle "$m" "$rc"; exit 1; }
       if [ -z "$newest" ] || [ "$m" -nt "$newest" ]; then newest="$m"; fi
     done
     if [ -n "$newest" ]; then DIR="$(info_marca "$newest" 2>/dev/null | sed -n '2p' || true)"; fi
