@@ -193,8 +193,8 @@ const windows = (t, janela = "abre", cr = false) => {
 case "$OC_ACAO" in
   abrir) ${janela === "recusa" ? 'echo "Acesso negado" >&2; exit 1' : 'printf "4242\\r\\n"'} ;;
   esperar) exit ${{ abre: 0, "fecha sozinha": 2, trava: 3, "sem consulta": 4 }[janela] ?? 0} ;;
-  viva) exit ${{ "fechada à mão": 1, "sem consulta": 4 }[janela] ?? 0} ;;
-  fechar) exit ${{ "não fecha": 5, "sem consulta": 4 }[janela] ?? 0} ;;
+  viva) exit ${{ "fechada à mão": 10, "sem consulta": 4, "PowerShell quebrado": 1 }[janela] ?? 0} ;;
+  fechar) exit ${{ "não fecha": 5, "sem consulta": 4, "PowerShell quebrado": 1 }[janela] ?? 0} ;;
 esac`)
   const env = { HOME: casa, PATH: bin + path.delimiter + process.env.PATH }
   const marca = (sid, dir) => {
@@ -247,7 +247,7 @@ test("Windows, new: janela fechada à mão não puxa a sessão nova para a pasta
   assert.equal(r.codigo, 0, r.saida); assert.equal(sessoes.ses_nova.location.directory, `C:${atual}`)
 })
 
-for (const janela of ["não fecha", "sem consulta"]) for (const cmd of ["close", "new"])
+for (const janela of ["não fecha", "sem consulta", "PowerShell quebrado"]) for (const cmd of ["close", "new"])
 test(`Windows, ${cmd}, janela que ${janela}: para com erro, guarda a marca e não abre outra`, soLinux, async t => {
   const { casa, env, marca } = windows(t, janela), dir = pasta(t), { url, sessoes } = await servico(t, casa), m = marca("ses_a", dir)
   const r = await oc(url, cmd === "close" ? ["close", dir] : ["new", "01-x"], env, dir)
@@ -261,6 +261,15 @@ test("Windows: funciona quando só o launcher py existe", soLinux, async t => {
   script("python3", "exit 127"); script("python", "exit 127"); script("py", `exec "${real}" "$@"`)
   const r = await oc(url, ["open", dir, "01-x"], { ...env, FUNCNEST: "20" })  // FUNCNEST corta uma recursão
   assert.equal(r.codigo, 0, r.saida); assert.match(r.saida, /^ses_nova$/m)
+})
+
+for (const cmd of ["open", "new"]) test(`Windows, ${cmd}: o comando para abrir à mão funciona com espaço no caminho`, soLinux, async t => {
+  const { casa, bin, env, script } = windows(t, "recusa"), dir = path.join(pasta(t), "minha loja"), { url } = await servico(t, casa)
+  fs.mkdirSync(dir); fs.mkdirSync(path.join(bin, "meus programas")); script("meus programas/opencode", 'echo "$PWD|$*"')
+  const r = await oc(url, cmd === "open" ? ["open", dir, "01-x"] : ["new", "01-x"], { ...env, OC_OPENCODE: path.join(bin, "meus programas", "opencode") }, dir)
+  assert.equal(r.codigo, 1, r.saida)
+  const linha = r.saida.split("\n").find(l => l.startsWith("  cd "))
+  assert.equal(spawnSync("bash", ["-c", linha], { encoding: "utf8" }).stdout.trim(), `${dir}|--session ses_nova`)
 })
 
 test("open: recusa id de sessão com caractere de comando", soLinux, async t => {
@@ -300,8 +309,8 @@ for (const [nome, simulado, viva, fechar] of [
   ["acesso negado", CMD + "function taskkill.exe { $global:LASTEXITCODE = 1 }; function Get-Process { 1 };", 0, 5],
   ["consulta falhou", "function Get-CimInstance { throw 'negado' };", 4, 4],
   ["linha de comando oculta", PROCESSO("cmd.exe", "$null"), 4, 4],
-  ["processo ausente", "function Get-CimInstance {};", 1, 1],
-  ["número reaproveitado", PROCESSO("notepad.exe", "$null"), 1, 1],
+  ["processo ausente", "function Get-CimInstance {};", 10, 10],
+  ["número reaproveitado", PROCESSO("notepad.exe", "$null"), 10, 10],
 ]) test(`PowerShell, viva e fechar: ${nome}`, semPwsh, t => {
   const v = ps(t, "viva", {}, simulado); assert.equal(v.codigo, viva, v.saida)
   const f = ps(t, "fechar", {}, simulado); assert.equal(f.codigo, fechar, f.saida)

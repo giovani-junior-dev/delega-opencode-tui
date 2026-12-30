@@ -149,13 +149,13 @@ win() {  # $1 ação, o resto VAR=valor para o PowerShell. O script vai pronto; 
         Start-Sleep -Milliseconds 500
       } while ((Get-Date) -lt $fim)
       exit 3' ;;
-    # 0 viva ou encerrada · 1 já não existe · 4 o Windows não deixou consultar · 5 não encerrou
+    # 0 viva ou encerrada · 10 já não existe (1 é erro do próprio PowerShell) · 4 o Windows não deixou consultar · 5 não encerrou
     # Confere a sessão na linha de comando: o Windows reaproveita o número do processo.
     viva|fechar) script='
       try { $j = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $env:OC_JANELA) -ErrorAction Stop } catch { exit 4 }
-      if (-not $j -or $j.Name -ne "cmd.exe") { exit 1 }
+      if (-not $j -or $j.Name -ne "cmd.exe") { exit 10 }
       if (-not $j.CommandLine) { exit 4 }
-      if ($j.CommandLine -notlike ("*" + $env:OC_SID + "*")) { exit 1 }
+      if ($j.CommandLine -notlike ("*" + $env:OC_SID + "*")) { exit 10 }
       if ($env:OC_ACAO -eq "viva") { exit 0 }
       taskkill.exe /PID $env:OC_JANELA /T /F | Out-Null
       foreach ($n in 1..10) {
@@ -189,7 +189,7 @@ esperar_no_windows() {  # $1 sid, $2 marca. Em caso de falha, MOTIVO diz o que h
   return 1
 }
 
-janela_viva() {  # $1 marca. 0 viva, 1 fechada, outro: não deu para saber. Fora do Windows a própria janela apaga a marca ao fechar.
+janela_viva() {  # $1 marca. 0 viva, 10 fechada, outro: não deu para saber. Fora do Windows a própria janela apaga a marca ao fechar.
   [ -n "$WINDOWS" ] || return 0
   win viva OC_JANELA="$(info_marca "$1" | sed -n '1p')" OC_SID="${1##*/janela-}" >/dev/null 2>&1
 }
@@ -243,7 +243,7 @@ fechar_uma() {  # $1 arquivo de marca: encerra a janela aberta pelo oc.sh e apag
   pid="$(info_marca "$marca" 2>/dev/null | sed -n '1p' || true)"
   if [ -n "$WINDOWS" ]; then
     win fechar OC_JANELA="$pid" OC_SID="$sid" >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -gt 1 ]; then sem_controle "$marca" "$rc"; return 1; fi
+    case "$rc" in 0|10) ;; *) sem_controle "$marca" "$rc"; return 1 ;; esac
     rm -f "$marca"; return
   fi
   p="$pid"
@@ -268,7 +268,7 @@ case "$cmd" in
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
       echo "$SEM_JANELA" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 $OP_BIN --session $S" >&2
+      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 \"$OP_BIN\" --session $S" >&2
       echo "e depois use send/wait/report com $S." >&2
       exit 1
     fi
@@ -295,7 +295,7 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     for m in "$MARCA_DIR"/janela-ses_*; do
       [ -e "$m" ] || continue
       rc=0; janela_viva "$m" || rc=$?
-      if [ "$rc" = 1 ]; then rm -f "$m"; continue; fi
+      if [ "$rc" = 10 ]; then rm -f "$m"; continue; fi
       [ "$rc" = 0 ] || { sem_controle "$m" "$rc"; exit 1; }
       if [ -z "$newest" ] || [ "$m" -nt "$newest" ]; then newest="$m"; fi
     done
@@ -315,7 +315,7 @@ print('sessões ativas:', ', '.join(sorted(d)) if d else 'nenhuma')" || exit 1
     S="$(criar "$T" "$DIR")" || { echo "OpenCode: não consegui criar a sessão." >&2; exit 1; }
     if ! abrir_janela "$DIR" "$S"; then
       echo "$SEM_JANELA" >&2
-      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 $OP_BIN --session $S" >&2
+      echo "  cd \"$DIR\" && BRIDGE_GUARD=1 \"$OP_BIN\" --session $S" >&2
       exit 1
     fi
     esperar_janela "$S" || { echo "$MOTIVO" >&2; exit 1; }
